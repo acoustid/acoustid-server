@@ -426,6 +426,15 @@ stats_user_agents = Table(
     Column("ip", String, nullable=False),
     Column("count", Integer, default=0, server_default=sql.literal(0), nullable=False),
     Index("stats_user_agents_idx_date", "date"),
+    # The upsert in update_user_agent_stats depends on it.
+    Index(
+        "stats_user_agents_idx_date_application_id_user_agent_ip",
+        "date",
+        "application_id",
+        "user_agent",
+        "ip",
+        unique=True,
+    ),
     info={"bind_key": "app"},
 )
 

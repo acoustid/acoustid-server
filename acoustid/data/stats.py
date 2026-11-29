@@ -20,6 +20,44 @@ logger = logging.getLogger(__name__)
 
 NUM_PARTITIONS = 256
 
+# Every increment refreshes its hash's TTL, so a hash that is being written
+# to never expires, and while the drains are stopped redis keeps buffering the
+# counts. What does expire is what nothing writes to any more: a hash written
+# to another shard while its own was out of Envoy's ring, or a :draining hash
+# a dead drain left behind. Long enough to outlast any drain outage we would
+# leave unfixed, short enough that those are gone before they fill memory.
+STATS_COUNTER_TTL = datetime.timedelta(days=7)
+
+
+def lookup_stats_key(partition: int) -> str:
+    """The hash a partition's per-application lookup counters go to.
+
+    The partition is a hash tag ({xx}), so names derived from it stay on the
+    same shard behind Envoy, which is what a RENAME-based drain needs.
+    """
+    return f"lookups:{{{partition:02x}}}"
+
+
+def user_agent_stats_key(partition: int) -> str:
+    """The hash a partition's user agent counters go to. See lookup_stats_key."""
+    return f"ua:{{{partition:02x}}}"
+
+
+def legacy_lookup_stats_key(partition: int) -> str:
+    """Where counters went before lookup_stats_key. Still drained until a
+    release has run long enough for them all to be empty."""
+    if partition == -1:
+        return "lookups"
+    return f"lookups:{partition:02x}"
+
+
+def legacy_user_agent_stats_key(partition: int) -> str:
+    """Where counters went before user_agent_stats_key. See
+    legacy_lookup_stats_key."""
+    if partition == -1:
+        return "ua"
+    return f"ua:{partition:02x}"
+
 
 def find_current_stats(conn: AppDB) -> dict[str, int]:
     subquery = sql.select(sql.func.max(schema.stats.c.date)).scalar_subquery()
@@ -153,10 +191,10 @@ def update_lookup_counter(
         return
     type = "hit" if hit else "miss"
     key = pack_lookup_stats_key(application_id, type, account_id, key_id)
-    root_key_index = hash(key) % NUM_PARTITIONS
-    root_key = f"lookups:{root_key_index:02x}"
+    root_key = lookup_stats_key(hash(key) % NUM_PARTITIONS)
     try:
         redis.hincrby(root_key, key, 1)
+        redis.expire(root_key, STATS_COUNTER_TTL)
     except Exception:
         # Losing a counter increment does not affect the request that triggered
         # it, so this is not worth reporting per occurrence.
@@ -194,10 +232,10 @@ def update_user_agent_counter(
     if redis is None:
         return
     key = pack_user_agent_stats_key(application_id, user_agent, ip)
-    root_key_index = hash(key) % NUM_PARTITIONS
-    root_key = f"ua:{root_key_index:02x}"
+    root_key = user_agent_stats_key(hash(key) % NUM_PARTITIONS)
     try:
         redis.hincrby(root_key, key, 1)
+        redis.expire(root_key, STATS_COUNTER_TTL)
     except Exception:
         # As above -- a dropped counter, not a failed request.
         logger.warning("Can't update user agent stats for %s" % key, exc_info=True)
@@ -371,12 +409,6 @@ TRACK_LOOKUP_STATS_UPSERT_BATCH = 1000
 TRACK_LOOKUP_STATS_DELETE_BATCH = 10000
 
 
-# Long enough for a drain that keeps failing to be fixed, short enough that a
-# hash left on the wrong shard while its own was out of Envoy's ring does not
-# stay forever. Refreshed by every increment, and kept by the RENAME.
-TRACK_LOOKUP_STATS_TTL = datetime.timedelta(days=1)
-
-
 def track_lookup_stats_key(partition: int) -> str:
     """The live hash for a partition.
 
@@ -412,7 +444,7 @@ def update_track_lookup_counter(redis: Redis | None, track_id: int) -> None:
     field = pack_track_lookup_stats_field(today, track_id)
     try:
         redis.hincrby(root_key, field, 1)
-        redis.expire(root_key, TRACK_LOOKUP_STATS_TTL)
+        redis.expire(root_key, STATS_COUNTER_TTL)
     except Exception:
         # Losing a counter increment does not affect the request that triggered
         # it, so this is not worth reporting per occurrence.
