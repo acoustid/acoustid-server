@@ -27,6 +27,7 @@ from acoustid.data.account import (
 from acoustid.data.stats import (
     NUM_PARTITIONS,
     LookupStatsKey,
+    lookup_stats_key,
     pack_lookup_stats_key,
     unpack_lookup_stats_key,
     update_lookup_counter,
@@ -39,6 +40,7 @@ from tests import with_database, with_script_context
 from tests.test_api_v2 import TEST_1_FP, TEST_1_LENGTH, lookup_values
 
 TODAY = datetime.date.today()
+LIVE_KEY = lookup_stats_key(0)
 YEAR_AGO = TODAY - datetime.timedelta(days=366)
 
 
@@ -268,8 +270,8 @@ def test_flush_writes_app_and_user_stats_and_last_used(ctx: ScriptContext) -> No
         assert last_used(ctx.db.get_app_db(), linked.key_id) == TODAY
         assert last_used(ctx.db.get_app_db(), other.key_id) is None
 
-        # Written counters are cleared, so nothing is counted twice.
-        assert set(counters(ctx).values()) == {0}
+        # Written counters are taken out of redis, so nothing is counted twice.
+        assert counters(ctx) == {}
         flush(ctx)
         assert app_stats(ctx) == (5, 2)
         assert user_stats(ctx) == [(TODAY, 1, 1, 1, 0), (TODAY, 2, 1, 3, 1)]
@@ -284,7 +286,7 @@ def test_flush_keeps_the_latest_day_a_key_was_used(ctx: ScriptContext) -> None:
     ctx.db.session.commit()
     yesterday = (TODAY - datetime.timedelta(days=1)).isoformat()
     for date in (TODAY.isoformat(), yesterday):
-        ctx.redis.hset("lookups:00", f"{date}:23:1:hit:2:{key.key_id}", 1)
+        ctx.redis.hset(LIVE_KEY, f"{date}:23:1:hit:2:{key.key_id}", 1)
     try:
         assert tests.script is not None
         run_update_lookup_stats(tests.script, 0)
@@ -295,10 +297,10 @@ def test_flush_keeps_the_latest_day_a_key_was_used(ctx: ScriptContext) -> None:
 
 @with_script_context
 def test_flush_discards_invalid_counters(ctx: ScriptContext) -> None:
-    ctx.redis.hset("lookups:00", "garbage", 3)
+    ctx.redis.hset(LIVE_KEY, "garbage", 3)
     assert tests.script is not None
     run_update_lookup_stats(tests.script, 0)
-    assert ctx.redis.hget("lookups:00", "garbage") is None
+    assert ctx.redis.hget(LIVE_KEY, "garbage") is None
 
 
 @with_script_context
@@ -327,11 +329,11 @@ def test_flush_puts_counts_back_when_the_write_fails(ctx: ScriptContext) -> None
     successful parts of the run being counted again."""
     from acoustid.scripts import update_lookup_stats as script_module
 
-    ctx.redis.hset("lookups:00", f"{TODAY.isoformat()}:10:1:hit", 4)
+    ctx.redis.hset(LIVE_KEY, f"{TODAY.isoformat()}:10:1:hit", 4)
     assert tests.script is not None
     with mock.patch.object(
         script_module, "update_lookup_stats", side_effect=RuntimeError("db down")
     ):
         with pytest.raises(RuntimeError):
             run_update_lookup_stats(tests.script, 0)
-    assert ctx.redis.hget("lookups:00", f"{TODAY.isoformat()}:10:1:hit") == b"4"
+    assert ctx.redis.hget(LIVE_KEY, f"{TODAY.isoformat()}:10:1:hit") == b"4"

@@ -43,20 +43,10 @@ def user_agent_stats_key(partition: int) -> str:
     return f"ua:{{{partition:02x}}}"
 
 
-def legacy_lookup_stats_key(partition: int) -> str:
-    """Where counters went before lookup_stats_key. Still drained until a
-    release has run long enough for them all to be empty."""
-    if partition == -1:
-        return "lookups"
-    return f"lookups:{partition:02x}"
-
-
-def legacy_user_agent_stats_key(partition: int) -> str:
-    """Where counters went before user_agent_stats_key. See
-    legacy_lookup_stats_key."""
-    if partition == -1:
-        return "ua"
-    return f"ua:{partition:02x}"
+def stats_draining_key(key: str) -> str:
+    """Where a drain renames a stats hash to while it takes it. Has the same
+    hash tag, so it is on the same shard."""
+    return f"{key}:draining"
 
 
 def find_current_stats(conn: AppDB) -> dict[str, int]:
@@ -412,15 +402,11 @@ TRACK_LOOKUP_STATS_DELETE_BATCH = 10000
 def track_lookup_stats_key(partition: int) -> str:
     """The live hash for a partition.
 
-    The partition is a hash tag, so this key and its :draining name are on
-    the same shard behind Envoy (enable_hashtagging) and RENAME between them
-    works.
+    The partition is a hash tag, so this key and its stats_draining_key are
+    on the same shard behind Envoy (enable_hashtagging) and RENAME between
+    them works.
     """
     return f"track_lookups:{{{partition:02x}}}"
-
-
-def track_lookup_stats_draining_key(partition: int) -> str:
-    return f"{track_lookup_stats_key(partition)}:draining"
 
 
 def pack_track_lookup_stats_field(date: datetime.date, track_id: int) -> str:

@@ -19,7 +19,7 @@ from acoustid.data.stats import (
     STATS_COUNTER_TTL,
     TRACK_LOOKUP_STATS_PARTITIONS,
     delete_old_track_lookup_stats,
-    track_lookup_stats_draining_key,
+    stats_draining_key,
     track_lookup_stats_key,
     update_track_lookup_counter,
 )
@@ -47,7 +47,7 @@ def clear_redis(ctx: ScriptContext) -> None:
     keys = []
     for partition in range(TRACK_LOOKUP_STATS_PARTITIONS):
         key = track_lookup_stats_key(partition)
-        keys += [key, track_lookup_stats_draining_key(partition)]
+        keys += [key, stats_draining_key(key)]
     ctx.redis.delete(*keys)
 
 
@@ -119,8 +119,9 @@ def test_drain_of_empty_partition(ctx: ScriptContext) -> None:
 
 @with_script_context
 def test_leftover_draining_hash_is_drained_first(ctx: ScriptContext) -> None:
-    """A run that died before its commit left :draining behind. The next run
-    drains that and leaves the live hash, which keeps counting, for later."""
+    """A run that died between its RENAME and its DEL left :draining behind.
+    The next run drains that and leaves the live hash, which keeps counting,
+    for later."""
     clear_redis(ctx)
     key = track_lookup_stats_key(2)
     ctx.redis.hset(f"{key}:draining", f"{TODAY.isoformat()}:2", 5)
@@ -137,7 +138,7 @@ def test_leftover_draining_hash_is_drained_first(ctx: ScriptContext) -> None:
 
 
 @with_script_context
-def test_failed_write_keeps_the_counters(ctx: ScriptContext) -> None:
+def test_failed_write_puts_the_counters_back(ctx: ScriptContext) -> None:
     clear_redis(ctx)
     key = track_lookup_stats_key(3)
     ctx.redis.hset(key, f"{TODAY.isoformat()}:3", 5)
@@ -148,9 +149,28 @@ def test_failed_write_keeps_the_counters(ctx: ScriptContext) -> None:
         with pytest.raises(RuntimeError):
             drain_track_lookup_stats(ctx, 3)
 
-    assert ctx.redis.hget(f"{key}:draining", f"{TODAY.isoformat()}:3") == b"5"
+    # Back in the live hash, nothing left in :draining.
+    assert ctx.redis.hget(key, f"{TODAY.isoformat()}:3") == b"5"
+    assert not ctx.redis.exists(f"{key}:draining")
     drain_track_lookup_stats(ctx, 3)
     assert stored_counts(ctx) == {(TODAY, 3): 5}
+
+
+@with_script_context
+def test_counters_are_deleted_before_the_commit(ctx: ScriptContext) -> None:
+    """A crash between taking the hash and committing loses the batch rather
+    than counting it twice: the hash is already gone when the write runs."""
+    clear_redis(ctx)
+    key = track_lookup_stats_key(6)
+    ctx.redis.hset(key, f"{TODAY.isoformat()}:6", 5)
+    seen: list[bool] = []
+
+    def fake_update(db, counts) -> None:
+        seen.append(bool(ctx.redis.exists(key, f"{key}:draining")))
+
+    with mock.patch.object(script_module, "update_track_lookup_stats", fake_update):
+        drain_track_lookup_stats(ctx, 6)
+    assert seen == [False]
 
 
 @with_script_context

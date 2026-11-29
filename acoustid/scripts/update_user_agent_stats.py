@@ -3,92 +3,103 @@
 
 import logging
 import time
+from collections import defaultdict
 
+from redis import Redis
 from sqlalchemy.exc import IntegrityError
 
 from acoustid.data.stats import (
     NUM_PARTITIONS,
     delete_old_user_agent_stats,
-    legacy_user_agent_stats_key,
     unpack_user_agent_stats_key,
     update_user_agent_stats,
     user_agent_stats_key,
 )
-from acoustid.script import Script
+from acoustid.script import Script, ScriptContext
+from acoustid.scripts.stats_drain import (
+    is_unknown_application,
+    restore_stats_counts,
+    take_stats_hash,
+)
 from acoustid.tasks import enqueue_task
-from acoustid.utils import call_internal_api
 
 logger = logging.getLogger(__name__)
-
-
-# SQLSTATE for foreign_key_violation. A counter keyed on an application that
-# does not exist can never be applied, however often it is retried.
-FOREIGN_KEY_VIOLATION = "23503"
-
-
-def _is_unknown_application(error: IntegrityError) -> bool:
-    return getattr(error.orig, "pgcode", None) == FOREIGN_KEY_VIOLATION
 
 
 def run_update_all_user_agent_stats(script: Script) -> None:
     delay = 60.0 / NUM_PARTITIONS
     with script.context() as ctx:
-        for partition in range(-1, NUM_PARTITIONS):
+        for partition in range(NUM_PARTITIONS):
             enqueue_task(ctx, "update_user_agent_stats", {"partition": partition})
             time.sleep(delay)
 
 
 def run_update_user_agent_stats(script: Script, partition: int) -> None:
-    # The hash-tagged key the API writes to now, and the one it wrote to
-    # before, which is drained until it is empty everywhere.
-    root_keys = [legacy_user_agent_stats_key(partition)]
-    if partition != -1:
-        root_keys.append(user_agent_stats_key(partition))
-    for root_key in root_keys:
-        drain_user_agent_stats(script, root_key)
-
-
-def drain_user_agent_stats(script: Script, root_key: str) -> None:
-    logger.debug("Updating user agent stats (key %s)", root_key)
     with script.context() as ctx:
-        redis = ctx.redis
-        for key, count in redis.hgetall(root_key).items():
+        drain_user_agent_stats(ctx, partition)
+
+
+UserAgentStatsKey = tuple[str, int, str, str]
+
+
+def drain_user_agent_stats(ctx: ScriptContext, partition: int) -> None:
+    """Move one partition's counters from redis to stats_user_agents. See
+    acoustid.scripts.stats_drain for what happens on a failure.
+
+    One application at a time, each in its own transaction, the same as the
+    lookup stats: a counter for an application that no longer exists is
+    discarded, any other error puts back what was not committed yet.
+    """
+    root_key = user_agent_stats_key(partition)
+    logger.debug("Updating user agent stats (key %s)", root_key)
+    redis = ctx.redis
+    groups: dict[int, list[tuple[bytes, int, UserAgentStatsKey]]] = defaultdict(list)
+    for raw_key, count in take_stats_hash(redis, root_key).items():
+        try:
+            key = unpack_user_agent_stats_key(raw_key)
+        except ValueError:
+            logger.warning("Discarding invalid user agent stats key %r", raw_key)
+            continue
+        groups[key[1]].append((raw_key, count, key))
+
+    pending = sorted(groups.items())
+    while pending:
+        application_id, group = pending[0]
+        try:
             db = ctx.db.get_app_db()
-            count = int(count)
-            date, application_id, user_agent, ip = unpack_user_agent_stats_key(key)
-            if not count:
-                # the only way this could be 0 is if we already processed it and
-                # nothing touched it since then, so it's safe to delete
-                redis.hdel(root_key, key)
-            else:
-                try:
-                    if script.config.cluster.role == "master":
-                        update_user_agent_stats(
-                            db, application_id, date, user_agent, ip, count
-                        )
-                    else:
-                        call_internal_api(
-                            script.config,
-                            "update_user_agent_stats",
-                            application_id=application_id,
-                            date=date,
-                            user_agent=user_agent,
-                            ip=ip,
-                            count=count,
-                        )
-                except IntegrityError as error:
-                    if not _is_unknown_application(error):
-                        raise
-                    ctx.db.session.rollback()
-                    logger.warning(
-                        "Discarding user agent stats for unknown application %s (key %s)",
-                        application_id,
-                        key,
-                    )
-                    redis.hdel(root_key, key)
-                    continue
-                redis.hincrby(root_key, key, -count)
+            # Sorted, so drains of different partitions running at the same
+            # time lock rows in the same order and cannot deadlock.
+            for _, count, (date, _, user_agent, ip) in sorted(
+                group, key=lambda item: item[2]
+            ):
+                update_user_agent_stats(db, application_id, date, user_agent, ip, count)
             ctx.db.session.commit()
+        except IntegrityError as error:
+            ctx.db.session.rollback()
+            if not is_unknown_application(error):
+                restore_pending(redis, root_key, pending)
+                raise
+            logger.warning(
+                "Discarding user agent stats for unknown application %s",
+                application_id,
+            )
+        except BaseException:
+            ctx.db.session.rollback()
+            restore_pending(redis, root_key, pending)
+            raise
+        pending.pop(0)
+
+
+def restore_pending(
+    redis: Redis,
+    root_key: str,
+    pending: list[tuple[int, list[tuple[bytes, int, UserAgentStatsKey]]]],
+) -> None:
+    restore_stats_counts(
+        redis,
+        root_key,
+        [(raw_key, count) for _, group in pending for raw_key, count, _ in group],
+    )
 
 
 def run_cleanup_user_agent_stats(script: Script) -> None:
