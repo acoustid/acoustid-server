@@ -371,8 +371,24 @@ TRACK_LOOKUP_STATS_UPSERT_BATCH = 1000
 TRACK_LOOKUP_STATS_DELETE_BATCH = 10000
 
 
+# Long enough for a drain that keeps failing to be fixed, short enough that a
+# hash left on the wrong shard while its own was out of Envoy's ring does not
+# stay forever. Refreshed by every increment, and kept by the RENAME.
+TRACK_LOOKUP_STATS_TTL = datetime.timedelta(days=1)
+
+
 def track_lookup_stats_key(partition: int) -> str:
-    return f"track_lookups:{partition:02x}"
+    """The live hash for a partition.
+
+    The partition is a hash tag, so this key and its :draining name are on
+    the same shard behind Envoy (enable_hashtagging) and RENAME between them
+    works.
+    """
+    return f"track_lookups:{{{partition:02x}}}"
+
+
+def track_lookup_stats_draining_key(partition: int) -> str:
+    return f"{track_lookup_stats_key(partition)}:draining"
 
 
 def pack_track_lookup_stats_field(date: datetime.date, track_id: int) -> str:
@@ -396,6 +412,7 @@ def update_track_lookup_counter(redis: Redis | None, track_id: int) -> None:
     field = pack_track_lookup_stats_field(today, track_id)
     try:
         redis.hincrby(root_key, field, 1)
+        redis.expire(root_key, TRACK_LOOKUP_STATS_TTL)
     except Exception:
         # Losing a counter increment does not affect the request that triggered
         # it, so this is not worth reporting per occurrence.

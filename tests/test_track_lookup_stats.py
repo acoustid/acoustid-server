@@ -17,7 +17,9 @@ from acoustid.api.v2 import LookupHandler
 from acoustid.cron import create_schedule
 from acoustid.data.stats import (
     TRACK_LOOKUP_STATS_PARTITIONS,
+    TRACK_LOOKUP_STATS_TTL,
     delete_old_track_lookup_stats,
+    track_lookup_stats_draining_key,
     track_lookup_stats_key,
     update_track_lookup_counter,
 )
@@ -45,7 +47,7 @@ def clear_redis(ctx: ScriptContext) -> None:
     keys = []
     for partition in range(TRACK_LOOKUP_STATS_PARTITIONS):
         key = track_lookup_stats_key(partition)
-        keys += [key, f"{key}:draining"]
+        keys += [key, track_lookup_stats_draining_key(partition)]
     ctx.redis.delete(*keys)
 
 
@@ -76,7 +78,9 @@ def test_counter_is_partitioned_by_track_id(ctx: ScriptContext) -> None:
     update_track_lookup_counter(ctx.redis, 1234 + TRACK_LOOKUP_STATS_PARTITIONS)
 
     key = track_lookup_stats_key(1234 % TRACK_LOOKUP_STATS_PARTITIONS)
-    assert key == "track_lookups:d2"
+    assert key == "track_lookups:{d2}"
+    ttl = ctx.redis.ttl(key)
+    assert 0 < ttl <= TRACK_LOOKUP_STATS_TTL.total_seconds()
     assert ctx.redis.hgetall(key) == {
         f"{TODAY.isoformat()}:1234".encode(): b"2",
         f"{TODAY.isoformat()}:{1234 + TRACK_LOOKUP_STATS_PARTITIONS}".encode(): b"1",
@@ -219,18 +223,19 @@ def test_lookup_counts_the_top_result(ctx: ScriptContext) -> None:
 def test_lookup_sends_its_counters_in_one_round_trip(ctx: ScriptContext) -> None:
     """A batch of three matched fingerprints (the unsuffixed one from
     lookup(), .0 and .1) counts the user agent once and each fingerprint
-    twice, per application and per track. All seven go to redis together,
-    none on their own."""
+    twice, per application and per track, with an EXPIRE after each track
+    increment. All ten go to redis together, none on their own."""
     clear_redis(ctx)
     ctx.config.stats.track_lookups = True
     ctx.config.stats.user_agents = True
     add_matching_fingerprint(ctx)
 
+    # The rate limiter and the key cache still talk to redis directly.
     direct: list[str] = []
     real_execute_command = ctx.redis.execute_command
 
     def execute_command(*args, **kwargs):
-        direct.append(args[0])
+        direct.append(f"{args[0]} {args[1] if len(args) > 1 else ''}")
         return real_execute_command(*args, **kwargs)
 
     sent: list[list[str]] = []
@@ -253,8 +258,10 @@ def test_lookup_sends_its_counters_in_one_round_trip(ctx: ScriptContext) -> None
                 },
             )
 
-    assert "HINCRBY" not in direct
-    assert sent == [["HINCRBY"] * 7]
+    assert not [c for c in direct if c.startswith("HINCRBY ")]
+    assert not [c for c in direct if c.startswith("EXPIRE track_lookups:")]
+    assert len(sent) == 1
+    assert sorted(sent[0]) == ["EXPIRE"] * 3 + ["HINCRBY"] * 7
     key = track_lookup_stats_key(1)
     assert ctx.redis.hgetall(key) == {f"{TODAY.isoformat()}:1".encode(): b"3"}
 

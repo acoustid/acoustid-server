@@ -9,6 +9,7 @@ from redis.exceptions import ResponseError
 from acoustid.data.stats import (
     TRACK_LOOKUP_STATS_PARTITIONS,
     delete_old_track_lookup_stats,
+    track_lookup_stats_draining_key,
     track_lookup_stats_key,
     unpack_track_lookup_stats_field,
     update_track_lookup_stats,
@@ -35,10 +36,13 @@ def drain_track_lookup_stats(ctx: ScriptContext, partition: int) -> int:
     drains it before renaming anything else. A crash between the commit and
     the delete counts that batch twice, which is acceptable for popularity
     stats.
+
+    RENAME takes two keys. Behind Envoy it works only because both names
+    carry the same hash tag; see track_lookup_stats_key.
     """
     redis = ctx.redis
     root_key = track_lookup_stats_key(partition)
-    draining_key = f"{root_key}:draining"
+    draining_key = track_lookup_stats_draining_key(partition)
 
     if not redis.exists(draining_key):
         try:
