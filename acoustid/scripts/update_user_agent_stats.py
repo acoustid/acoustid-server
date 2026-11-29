@@ -9,8 +9,10 @@ from sqlalchemy.exc import IntegrityError
 from acoustid.data.stats import (
     NUM_PARTITIONS,
     delete_old_user_agent_stats,
+    legacy_user_agent_stats_key,
     unpack_user_agent_stats_key,
     update_user_agent_stats,
+    user_agent_stats_key,
 )
 from acoustid.script import Script
 from acoustid.tasks import enqueue_task
@@ -37,10 +39,16 @@ def run_update_all_user_agent_stats(script: Script) -> None:
 
 
 def run_update_user_agent_stats(script: Script, partition: int) -> None:
-    if partition == -1:
-        root_key = "ua"
-    else:
-        root_key = f"ua:{partition:02x}"
+    # The hash-tagged key the API writes to now, and the one it wrote to
+    # before, which is drained until it is empty everywhere.
+    root_keys = [legacy_user_agent_stats_key(partition)]
+    if partition != -1:
+        root_keys.append(user_agent_stats_key(partition))
+    for root_key in root_keys:
+        drain_user_agent_stats(script, root_key)
+
+
+def drain_user_agent_stats(script: Script, root_key: str) -> None:
     logger.debug("Updating user agent stats (key %s)", root_key)
     with script.context() as ctx:
         redis = ctx.redis

@@ -13,6 +13,8 @@ from acoustid.data.account import mark_user_key_used
 from acoustid.data.stats import (
     NUM_PARTITIONS,
     LookupStatsKey,
+    legacy_lookup_stats_key,
+    lookup_stats_key,
     unpack_lookup_stats_key,
     update_lookup_stats,
     update_user_lookup_stats,
@@ -41,10 +43,16 @@ def run_update_all_lookup_stats(script: Script) -> None:
 
 
 def run_update_lookup_stats(script: Script, partition: int):
-    if partition == -1:
-        root_key = "lookups"
-    else:
-        root_key = f"lookups:{partition:02x}"
+    # The hash-tagged key the API writes to now, and the one it wrote to
+    # before, which is drained until it is empty everywhere.
+    root_keys = [legacy_lookup_stats_key(partition)]
+    if partition != -1:
+        root_keys.append(lookup_stats_key(partition))
+    for root_key in root_keys:
+        drain_lookup_stats(script, root_key)
+
+
+def drain_lookup_stats(script: Script, root_key: str) -> None:
     logger.debug("Updating lookup stats (key %s)", root_key)
     with script.context() as ctx:
         redis = ctx.redis

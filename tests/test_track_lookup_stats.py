@@ -16,8 +16,8 @@ from acoustid import tables as schema
 from acoustid.api.v2 import LookupHandler
 from acoustid.cron import create_schedule
 from acoustid.data.stats import (
+    STATS_COUNTER_TTL,
     TRACK_LOOKUP_STATS_PARTITIONS,
-    TRACK_LOOKUP_STATS_TTL,
     delete_old_track_lookup_stats,
     track_lookup_stats_draining_key,
     track_lookup_stats_key,
@@ -79,8 +79,7 @@ def test_counter_is_partitioned_by_track_id(ctx: ScriptContext) -> None:
 
     key = track_lookup_stats_key(1234 % TRACK_LOOKUP_STATS_PARTITIONS)
     assert key == "track_lookups:{d2}"
-    ttl = ctx.redis.ttl(key)
-    assert 0 < ttl <= TRACK_LOOKUP_STATS_TTL.total_seconds()
+    assert 0 < ctx.redis.ttl(key) <= STATS_COUNTER_TTL.total_seconds()
     assert ctx.redis.hgetall(key) == {
         f"{TODAY.isoformat()}:1234".encode(): b"2",
         f"{TODAY.isoformat()}:{1234 + TRACK_LOOKUP_STATS_PARTITIONS}".encode(): b"1",
@@ -223,8 +222,8 @@ def test_lookup_counts_the_top_result(ctx: ScriptContext) -> None:
 def test_lookup_sends_its_counters_in_one_round_trip(ctx: ScriptContext) -> None:
     """A batch of three matched fingerprints (the unsuffixed one from
     lookup(), .0 and .1) counts the user agent once and each fingerprint
-    twice, per application and per track, with an EXPIRE after each track
-    increment. All ten go to redis together, none on their own."""
+    twice, per application and per track, each increment with an EXPIRE. All
+    fourteen go to redis together, none on their own."""
     clear_redis(ctx)
     ctx.config.stats.track_lookups = True
     ctx.config.stats.user_agents = True
@@ -259,9 +258,10 @@ def test_lookup_sends_its_counters_in_one_round_trip(ctx: ScriptContext) -> None
             )
 
     assert not [c for c in direct if c.startswith("HINCRBY ")]
-    assert not [c for c in direct if c.startswith("EXPIRE track_lookups:")]
+    stats_prefixes = ("EXPIRE lookups:", "EXPIRE ua:", "EXPIRE track_lookups:")
+    assert not [c for c in direct if c.startswith(stats_prefixes)]
     assert len(sent) == 1
-    assert sorted(sent[0]) == ["EXPIRE"] * 3 + ["HINCRBY"] * 7
+    assert sorted(sent[0]) == ["EXPIRE"] * 7 + ["HINCRBY"] * 7
     key = track_lookup_stats_key(1)
     assert ctx.redis.hgetall(key) == {f"{TODAY.isoformat()}:1".encode(): b"3"}
 
