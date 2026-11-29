@@ -32,13 +32,19 @@ class UnknownApplication(Exception):
     pgcode = "23503"
 
 
-@pytest.fixture(autouse=True)
-def clean() -> Iterator[None]:
-    yield
+def clear_keys() -> None:
     assert tests.script is not None
     redis = tests.script.get_redis()
     for key in (KEY, user_agent_stats_key(5)):
         redis.delete(key, stats_draining_key(key))
+
+
+@pytest.fixture(autouse=True)
+def clean() -> Iterator[None]:
+    # Before as well as after: other test modules leave counters behind.
+    clear_keys()
+    yield
+    clear_keys()
 
 
 def test_keys() -> None:

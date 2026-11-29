@@ -31,11 +31,17 @@ def foreign_key_violation() -> IntegrityError:
     return IntegrityError("INSERT INTO stats_lookups ...", {}, UnknownApplication())
 
 
-@pytest.fixture(autouse=True)
-def clean() -> Iterator[None]:
-    yield
+def clear_keys() -> None:
     assert tests.script is not None
     tests.script.get_redis().delete(ROOT_KEY, stats_draining_key(ROOT_KEY))
+
+
+@pytest.fixture(autouse=True)
+def clean() -> Iterator[None]:
+    # Before as well as after: other test modules leave counters behind.
+    clear_keys()
+    yield
+    clear_keys()
 
 
 @with_script
