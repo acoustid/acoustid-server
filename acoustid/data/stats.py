@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple, Union
 
 from redis import Redis
+from redis.client import Pipeline
 from sqlalchemy import Date, sql
 from sqlalchemy.dialects.postgresql import insert
 
@@ -125,6 +126,20 @@ def unpack_lookup_stats_key(key: Union[str, bytes]) -> LookupStatsKey:
             date, hour, int(application_id), type, int(account_id), int(key_id) or None
         )
     raise ValueError("invalid lookup stats key")
+
+
+def flush_stats_counters(pipe: Pipeline) -> None:
+    """Send the counter increments collected in a pipeline.
+
+    Like a single increment, losing them does not affect the request that
+    counted them, so a failure is logged and not raised.
+    """
+    if not len(pipe):
+        return
+    try:
+        pipe.execute()
+    except Exception:
+        logger.warning("Can't update stats counters", exc_info=True)
 
 
 def update_lookup_counter(
@@ -346,3 +361,129 @@ def delete_old_user_lookup_stats(db: AppDB) -> int:
     table = schema.stats_user_lookups
     cutoff = datetime.date.today() - const.USER_LOOKUP_STATS_RETENTION
     return db.execute(table.delete().where(table.c.date < cutoff)).rowcount
+
+
+# Per-track lookup counts, partitioned by track id so a drain's upsert touches
+# rows no other partition's does. Not lookups:*, which the per-application
+# counters above already use.
+TRACK_LOOKUP_STATS_PARTITIONS = 256
+TRACK_LOOKUP_STATS_UPSERT_BATCH = 1000
+TRACK_LOOKUP_STATS_DELETE_BATCH = 10000
+
+
+# Long enough for a drain that keeps failing to be fixed, short enough that a
+# hash left on the wrong shard while its own was out of Envoy's ring does not
+# stay forever. Refreshed by every increment, and kept by the RENAME.
+TRACK_LOOKUP_STATS_TTL = datetime.timedelta(days=1)
+
+
+def track_lookup_stats_key(partition: int) -> str:
+    """The live hash for a partition.
+
+    The partition is a hash tag, so this key and its :draining name are on
+    the same shard behind Envoy (enable_hashtagging) and RENAME between them
+    works.
+    """
+    return f"track_lookups:{{{partition:02x}}}"
+
+
+def track_lookup_stats_draining_key(partition: int) -> str:
+    return f"{track_lookup_stats_key(partition)}:draining"
+
+
+def pack_track_lookup_stats_field(date: datetime.date, track_id: int) -> str:
+    return f"{date.isoformat()}:{track_id}"
+
+
+def unpack_track_lookup_stats_field(
+    field: Union[str, bytes],
+) -> tuple[datetime.date, int]:
+    if isinstance(field, bytes):
+        field = field.decode("utf8")
+    date, track_id = field.split(":")
+    return datetime.date.fromisoformat(date), int(track_id)
+
+
+def update_track_lookup_counter(redis: Redis | None, track_id: int) -> None:
+    if redis is None:
+        return
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    root_key = track_lookup_stats_key(track_id % TRACK_LOOKUP_STATS_PARTITIONS)
+    field = pack_track_lookup_stats_field(today, track_id)
+    try:
+        redis.hincrby(root_key, field, 1)
+        redis.expire(root_key, TRACK_LOOKUP_STATS_TTL)
+    except Exception:
+        # Losing a counter increment does not affect the request that triggered
+        # it, so this is not worth reporting per occurrence.
+        logger.warning("Can't update track lookup stats for %s", field, exc_info=True)
+
+
+def update_track_lookup_stats(
+    db: AppDB, counts: dict[tuple[datetime.date, int], int]
+) -> None:
+    """Add the counts to stats_track_lookups.
+
+    Sorted, so drains that ever run at the same time lock rows in the same
+    order and cannot deadlock.
+    """
+    table = schema.stats_track_lookups
+    rows = [
+        {"date": date, "track_id": track_id, "lookups": count}
+        for (date, track_id), count in sorted(counts.items())
+    ]
+    batch = TRACK_LOOKUP_STATS_UPSERT_BATCH
+    for start in range(0, len(rows), batch):
+        end = start + batch
+        stmt = insert(table).values(rows[start:end])
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[table.c.date, table.c.track_id],
+            set_={"lookups": table.c.lookups + stmt.excluded.lookups},
+        )
+        db.execute(stmt)
+
+
+def delete_old_track_lookup_stats(
+    db: DatabaseContext, batch_size: int = TRACK_LOOKUP_STATS_DELETE_BATCH
+) -> int:
+    """Delete per-track lookup counts older than the retention period.
+
+    A day holds a row for every track looked up that day, which can be
+    millions, so each day is deleted in batches of track ids, one commit per
+    batch. Walking the primary key from the last deleted track id means no
+    batch has to skip over the ones deleted before it.
+    """
+    table = schema.stats_track_lookups
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    cutoff = today - const.STATS_TRACK_LOOKUPS_RETENTION
+    total = 0
+    while True:
+        # A commit releases the connection, so get it again after each one.
+        conn = db.get_app_db()
+        oldest = conn.execute(sql.select(sql.func.min(table.c.date))).scalar()
+        if oldest is None or oldest >= cutoff:
+            return total
+        last_track_id = -1
+        while True:
+            batch = (
+                sql.select(table.c.track_id)
+                .where(table.c.date == oldest, table.c.track_id > last_track_id)
+                .order_by(table.c.track_id)
+                .limit(batch_size)
+                .scalar_subquery()
+            )
+            deleted = (
+                db.get_app_db()
+                .execute(
+                    table.delete()
+                    .where(table.c.date == oldest, table.c.track_id.in_(batch))
+                    .returning(table.c.track_id)
+                )
+                .scalars()
+                .all()
+            )
+            db.session.commit()
+            if not deleted:
+                break
+            total += len(deleted)
+            last_track_id = max(deleted)

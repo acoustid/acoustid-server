@@ -209,7 +209,7 @@ def test_lookups_are_counted_per_user(ctx: ScriptContext) -> None:
             const, "LOOKUP_USER_REQUIRED_FROM", datetime.date(2099, 1, 1)
         ):
             params.parse(values, ctx.db)
-        handler._count_lookup(params, hit)
+        handler._count_lookup(params, hit, ctx.redis)
     counted = {
         (k.application_id, k.type, k.account_id, k.key_id): c
         for k, c in counters(ctx).items()

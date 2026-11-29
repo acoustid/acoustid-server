@@ -29,6 +29,7 @@ def create_schedule(script: Script) -> Scheduler:
     schedule = Scheduler()
     schedule.every().minute.do(run_task("update_all_lookup_stats"))
     schedule.every().hour.do(run_task("update_all_user_agent_stats"))
+    schedule.every(5).minutes.do(run_task("update_track_lookup_stats"))
     schedule.every().day.at("00:10").do(run_task("update_stats"))
     # Hourly rather than daily: the work is idempotent and nearly free, and a
     # job that only gets one attempt a day turns a single missed run into a
@@ -36,6 +37,7 @@ def create_schedule(script: Script) -> Scheduler:
     schedule.every().hour.do(run_task("manage_fpindex_changelog"))
     schedule.every().day.at("00:40").do(run_task("cleanup_user_keys"))
     schedule.every().day.at("00:50").do(run_task("cleanup_user_agent_stats"))
+    schedule.every().day.at("00:55").do(run_task("cleanup_track_lookup_stats"))
     return schedule
 
 

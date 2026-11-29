@@ -1,0 +1,341 @@
+# Copyright (C) 2026 Lukas Lalinsky
+# Distributed under the MIT license, see the LICENSE file for details.
+
+import datetime
+from unittest import mock
+
+import pytest
+from redis.client import Pipeline
+from sqlalchemy import sql
+from werkzeug.test import EnvironBuilder
+from werkzeug.wrappers import Request
+
+import tests
+from acoustid import const
+from acoustid import tables as schema
+from acoustid.api.v2 import LookupHandler
+from acoustid.cron import create_schedule
+from acoustid.data.stats import (
+    TRACK_LOOKUP_STATS_PARTITIONS,
+    TRACK_LOOKUP_STATS_TTL,
+    delete_old_track_lookup_stats,
+    track_lookup_stats_draining_key,
+    track_lookup_stats_key,
+    update_track_lookup_counter,
+)
+from acoustid.script import ScriptContext
+from acoustid.scripts import update_track_lookup_stats as script_module
+from acoustid.scripts.update_track_lookup_stats import (
+    drain_track_lookup_stats,
+    run_cleanup_track_lookup_stats,
+    run_update_track_lookup_stats,
+)
+from acoustid.worker import TASKS
+from tests import (
+    TEST_1_FP,
+    TEST_1_FP_RAW,
+    TEST_1_LENGTH,
+    prepare_database,
+    with_script_context,
+)
+
+TODAY = datetime.datetime.now(datetime.timezone.utc).date()
+DAY = datetime.timedelta(days=1)
+
+
+def clear_redis(ctx: ScriptContext) -> None:
+    keys = []
+    for partition in range(TRACK_LOOKUP_STATS_PARTITIONS):
+        key = track_lookup_stats_key(partition)
+        keys += [key, track_lookup_stats_draining_key(partition)]
+    ctx.redis.delete(*keys)
+
+
+def stored_counts(ctx: ScriptContext) -> dict[tuple[datetime.date, int], int]:
+    table = schema.stats_track_lookups
+    rows = ctx.db.get_app_db().execute(sql.select(table))
+    return {(r.date, r.track_id): r.lookups for r in rows}
+
+
+@pytest.fixture(autouse=True)
+def clean():
+    assert tests.script is not None
+    stats = tests.script.config.stats
+    saved = (stats.track_lookups, stats.user_agents)
+    yield
+    stats.track_lookups, stats.user_agents = saved
+    with tests.script.context() as ctx:
+        clear_redis(ctx)
+        ctx.db.get_app_db().execute(schema.stats_track_lookups.delete())
+        ctx.db.session.commit()
+
+
+@with_script_context
+def test_counter_is_partitioned_by_track_id(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    update_track_lookup_counter(ctx.redis, 1234)
+    update_track_lookup_counter(ctx.redis, 1234)
+    update_track_lookup_counter(ctx.redis, 1234 + TRACK_LOOKUP_STATS_PARTITIONS)
+
+    key = track_lookup_stats_key(1234 % TRACK_LOOKUP_STATS_PARTITIONS)
+    assert key == "track_lookups:{d2}"
+    ttl = ctx.redis.ttl(key)
+    assert 0 < ttl <= TRACK_LOOKUP_STATS_TTL.total_seconds()
+    assert ctx.redis.hgetall(key) == {
+        f"{TODAY.isoformat()}:1234".encode(): b"2",
+        f"{TODAY.isoformat()}:{1234 + TRACK_LOOKUP_STATS_PARTITIONS}".encode(): b"1",
+    }
+
+
+def test_counter_without_redis_is_a_no_op() -> None:
+    update_track_lookup_counter(None, 1)
+
+
+@with_script_context
+def test_drain_adds_to_existing_rows(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    ctx.db.get_app_db().execute(
+        schema.stats_track_lookups.insert(),
+        [{"date": TODAY, "track_id": 1, "lookups": 10}],
+    )
+    ctx.db.session.commit()
+
+    key = track_lookup_stats_key(1)
+    ctx.redis.hset(key, f"{TODAY.isoformat()}:1", 3)
+    ctx.redis.hset(key, f"{(TODAY - DAY).isoformat()}:257", 4)
+
+    assert drain_track_lookup_stats(ctx, 1) == 2
+
+    assert stored_counts(ctx) == {(TODAY, 1): 13, (TODAY - DAY, 257): 4}
+    assert not ctx.redis.exists(key)
+    assert not ctx.redis.exists(f"{key}:draining")
+
+
+@with_script_context
+def test_drain_of_empty_partition(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    assert drain_track_lookup_stats(ctx, 5) == 0
+    assert stored_counts(ctx) == {}
+
+
+@with_script_context
+def test_leftover_draining_hash_is_drained_first(ctx: ScriptContext) -> None:
+    """A run that died before its commit left :draining behind. The next run
+    drains that and leaves the live hash, which keeps counting, for later."""
+    clear_redis(ctx)
+    key = track_lookup_stats_key(2)
+    ctx.redis.hset(f"{key}:draining", f"{TODAY.isoformat()}:2", 5)
+    ctx.redis.hset(key, f"{TODAY.isoformat()}:2", 7)
+
+    drain_track_lookup_stats(ctx, 2)
+    assert stored_counts(ctx) == {(TODAY, 2): 5}
+    assert not ctx.redis.exists(f"{key}:draining")
+    assert ctx.redis.hget(key, f"{TODAY.isoformat()}:2") == b"7"
+
+    drain_track_lookup_stats(ctx, 2)
+    assert stored_counts(ctx) == {(TODAY, 2): 12}
+    assert not ctx.redis.exists(key)
+
+
+@with_script_context
+def test_failed_write_keeps_the_counters(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    key = track_lookup_stats_key(3)
+    ctx.redis.hset(key, f"{TODAY.isoformat()}:3", 5)
+
+    with mock.patch.object(
+        script_module, "update_track_lookup_stats", side_effect=RuntimeError
+    ):
+        with pytest.raises(RuntimeError):
+            drain_track_lookup_stats(ctx, 3)
+
+    assert ctx.redis.hget(f"{key}:draining", f"{TODAY.isoformat()}:3") == b"5"
+    drain_track_lookup_stats(ctx, 3)
+    assert stored_counts(ctx) == {(TODAY, 3): 5}
+
+
+@with_script_context
+def test_invalid_fields_are_discarded(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    key = track_lookup_stats_key(4)
+    ctx.redis.hset(key, "garbage", 1)
+    ctx.redis.hset(key, f"{TODAY.isoformat()}:4", 2)
+
+    assert drain_track_lookup_stats(ctx, 4) == 1
+    assert stored_counts(ctx) == {(TODAY, 4): 2}
+    assert not ctx.redis.exists(f"{key}:draining")
+
+
+@with_script_context
+def test_run_drains_every_partition(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    update_track_lookup_counter(ctx.redis, 0)
+    update_track_lookup_counter(ctx.redis, 255)
+    update_track_lookup_counter(ctx.redis, 1000)
+
+    assert tests.script is not None
+    run_update_track_lookup_stats(tests.script)
+
+    assert stored_counts(ctx) == {(TODAY, 0): 1, (TODAY, 255): 1, (TODAY, 1000): 1}
+
+
+def add_matching_fingerprint(ctx: ScriptContext) -> None:
+    prepare_database(
+        ctx.db.get_fingerprint_db(),
+        """
+INSERT INTO fingerprint (length, fingerprint, track_id, submission_count)
+    VALUES (:length, :fp, 1, 1);
+""",
+        {"length": TEST_1_LENGTH, "fp": TEST_1_FP_RAW},
+    )
+    ctx.db.session.commit()
+
+
+def lookup(ctx: ScriptContext, **extra: str) -> None:
+    values = {
+        "format": "json",
+        "client": "app1key",
+        "duration": str(TEST_1_LENGTH),
+        "fingerprint": TEST_1_FP,
+        **extra,
+    }
+    builder = EnvironBuilder(method="POST", data=values)
+    resp = LookupHandler(ctx).handle(Request(builder.get_environ()))
+    assert resp.status == "200 OK"
+
+
+@with_script_context
+def test_lookup_counts_the_top_result(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    ctx.config.stats.track_lookups = True
+    add_matching_fingerprint(ctx)
+
+    lookup(ctx)
+    lookup(ctx)
+    # A trackid query names its track; it is not counted.
+    lookup(ctx, trackid="eb31d1c3-950e-468b-9e36-e46fa75b1291")
+
+    key = track_lookup_stats_key(1)
+    assert ctx.redis.hgetall(key) == {f"{TODAY.isoformat()}:1".encode(): b"2"}
+
+
+@with_script_context
+def test_lookup_sends_its_counters_in_one_round_trip(ctx: ScriptContext) -> None:
+    """A batch of three matched fingerprints (the unsuffixed one from
+    lookup(), .0 and .1) counts the user agent once and each fingerprint
+    twice, per application and per track, with an EXPIRE after each track
+    increment. All ten go to redis together, none on their own."""
+    clear_redis(ctx)
+    ctx.config.stats.track_lookups = True
+    ctx.config.stats.user_agents = True
+    add_matching_fingerprint(ctx)
+
+    # The rate limiter and the key cache still talk to redis directly.
+    direct: list[str] = []
+    real_execute_command = ctx.redis.execute_command
+
+    def execute_command(*args, **kwargs):
+        direct.append(f"{args[0]} {args[1] if len(args) > 1 else ''}")
+        return real_execute_command(*args, **kwargs)
+
+    sent: list[list[str]] = []
+    real_execute = Pipeline.execute
+
+    def execute(pipe, *args, **kwargs):
+        sent.append([cmd[0][0] for cmd in pipe.command_stack])
+        return real_execute(pipe, *args, **kwargs)
+
+    with mock.patch.object(ctx.redis, "execute_command", execute_command):
+        with mock.patch.object(Pipeline, "execute", execute):
+            lookup(
+                ctx,
+                batch="1",
+                **{
+                    "fingerprint.0": TEST_1_FP,
+                    "duration.0": str(TEST_1_LENGTH),
+                    "fingerprint.1": TEST_1_FP,
+                    "duration.1": str(TEST_1_LENGTH),
+                },
+            )
+
+    assert not [c for c in direct if c.startswith("HINCRBY ")]
+    assert not [c for c in direct if c.startswith("EXPIRE track_lookups:")]
+    assert len(sent) == 1
+    assert sorted(sent[0]) == ["EXPIRE"] * 3 + ["HINCRBY"] * 7
+    key = track_lookup_stats_key(1)
+    assert ctx.redis.hgetall(key) == {f"{TODAY.isoformat()}:1".encode(): b"3"}
+
+
+@with_script_context
+def test_lookup_without_a_match_counts_nothing(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    ctx.config.stats.track_lookups = True
+    lookup(ctx)
+    assert_no_track_counters(ctx)
+
+
+@with_script_context
+def test_lookup_counts_nothing_when_disabled(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    ctx.config.stats.track_lookups = False
+    add_matching_fingerprint(ctx)
+    lookup(ctx)
+    assert_no_track_counters(ctx)
+
+
+def assert_no_track_counters(ctx: ScriptContext) -> None:
+    for partition in range(TRACK_LOOKUP_STATS_PARTITIONS):
+        assert not ctx.redis.exists(track_lookup_stats_key(partition))
+
+
+@with_script_context
+def test_cleanup_deletes_rows_past_retention(ctx: ScriptContext) -> None:
+    cutoff = TODAY - const.STATS_TRACK_LOOKUPS_RETENTION
+    ctx.db.get_app_db().execute(
+        schema.stats_track_lookups.insert(),
+        [
+            {"date": cutoff - 10 * DAY, "track_id": 1, "lookups": 1},
+            {"date": cutoff - 10 * DAY, "track_id": 2, "lookups": 1},
+            {"date": cutoff - DAY, "track_id": 1, "lookups": 1},
+            {"date": cutoff, "track_id": 1, "lookups": 1},
+            {"date": TODAY, "track_id": 1, "lookups": 1},
+        ],
+    )
+    ctx.db.session.commit()
+
+    assert tests.script is not None
+    run_cleanup_track_lookup_stats(tests.script)
+
+    assert sorted(d for d, _ in stored_counts(ctx)) == [cutoff, TODAY]
+    # Nothing left to delete is not an error.
+    run_cleanup_track_lookup_stats(tests.script)
+
+
+@with_script_context
+def test_cleanup_deletes_a_day_in_batches(ctx: ScriptContext) -> None:
+    cutoff = TODAY - const.STATS_TRACK_LOOKUPS_RETENTION
+    old = cutoff - DAY
+    ctx.db.get_app_db().execute(
+        schema.stats_track_lookups.insert(),
+        [{"date": old, "track_id": i, "lookups": 1} for i in range(1, 8)]
+        + [{"date": cutoff, "track_id": 1, "lookups": 1}],
+    )
+    ctx.db.session.commit()
+
+    with mock.patch.object(
+        ctx.db.session, "commit", wraps=ctx.db.session.commit
+    ) as commit:
+        assert delete_old_track_lookup_stats(ctx.db, batch_size=3) == 7
+    # Batches of 3, 3 and 1, then the empty one that ends the day.
+    assert commit.call_count == 4
+    assert stored_counts(ctx) == {(cutoff, 1): 1}
+
+
+def test_tasks_are_registered_and_scheduled() -> None:
+    assert TASKS["update_track_lookup_stats"] is run_update_track_lookup_stats
+    assert TASKS["cleanup_track_lookup_stats"] is run_cleanup_track_lookup_stats
+    assert tests.script is not None
+    jobs = {job.job_func.__name__: job for job in create_schedule(tests.script).jobs}
+    assert jobs["update_track_lookup_stats"].interval == 5
+    assert jobs["update_track_lookup_stats"].unit == "minutes"
+    assert "cleanup_track_lookup_stats" in jobs

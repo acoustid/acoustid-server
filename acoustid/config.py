@@ -654,6 +654,35 @@ class ExportConfig(BaseConfig):
         read_env_item(self, "max_days", prefix + "EXPORT_MAX_DAYS", convert=int)
 
 
+class StatsConfig(BaseConfig):
+    """Which per-lookup counters the API keeps in redis.
+
+    Only the counting is switched off. The worker still drains whatever is
+    already in redis and still deletes rows past their retention.
+    """
+
+    def __init__(self) -> None:
+        # Per-IP user agent counts, stats_user_agents.
+        self.user_agents = True
+        # Per-track daily counts, stats_track_lookups. Off until the table
+        # exists where the worker writes it.
+        self.track_lookups = False
+
+    def read_section(self, parser: RawConfigParser, section: str) -> None:
+        if parser.has_option(section, "user_agents"):
+            self.user_agents = parser.getboolean(section, "user_agents")
+        if parser.has_option(section, "track_lookups"):
+            self.track_lookups = parser.getboolean(section, "track_lookups")
+
+    def read_env(self, prefix: str) -> None:
+        read_env_item(
+            self, "user_agents", prefix + "STATS_USER_AGENTS", convert=str_to_bool
+        )
+        read_env_item(
+            self, "track_lookups", prefix + "STATS_TRACK_LOOKUPS", convert=str_to_bool
+        )
+
+
 class MailConfig(BaseConfig):
     """SMTP server for outgoing mail. Mail is not sent unless host is set."""
 
@@ -735,6 +764,7 @@ class Config(object):
         self.sentry = SentryConfig()
         self.export = ExportConfig()
         self.mail = MailConfig()
+        self.stats = StatsConfig()
 
     @classmethod
     def load(cls, path: str | None = None, tests: bool = False) -> "Config":
@@ -764,6 +794,7 @@ class Config(object):
         self.sentry.read(parser, "sentry")
         self.export.read(parser, "export")
         self.mail.read(parser, "mail")
+        self.stats.read(parser, "stats")
 
     def read_env(self, tests: bool = False) -> None:
         if tests:
@@ -784,5 +815,6 @@ class Config(object):
         self.sentry.read_env(prefix)
         self.export.read_env(prefix)
         self.mail.read_env(prefix)
+        self.stats.read_env(prefix)
         # After the environment, so it can override a bad value in the file.
         self.mail.validate()
