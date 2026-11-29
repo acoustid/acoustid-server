@@ -56,6 +56,7 @@ from acoustid.data.fingerprint import (
 from acoustid.data.meta import fix_meta, lookup_meta
 from acoustid.data.musicbrainz import lookup_metadata
 from acoustid.data.stats import (
+    flush_stats_counters,
     update_lookup_counter,
     update_track_lookup_counter,
     update_user_agent_counter,
@@ -619,9 +620,11 @@ class LookupHandler(APIHandler):
     params_class = LookupHandlerParams
     recordings_name = "recordings"
 
-    def _count_lookup(self, params: "LookupHandlerParams", hit: bool) -> None:
+    def _count_lookup(
+        self, params: "LookupHandlerParams", hit: bool, counters: Redis | None
+    ) -> None:
         update_lookup_counter(
-            self.ctx.redis,
+            counters,
             params.application_id,
             hit,
             params.account_id,
@@ -1058,6 +1061,20 @@ class LookupHandler(APIHandler):
         # type: (APIHandlerParams) -> Dict[str, Any]
         assert isinstance(params, LookupHandlerParams)
 
+        # The stats counters are collected in a pipeline and sent together
+        # at the end, one round trip per request instead of one per counter.
+        # In finally, so the ones counted before a failed search still go.
+        if self.ctx.redis is None:
+            return self._lookup(params, None)
+        counters = self.ctx.redis.pipeline(transaction=False)
+        try:
+            return self._lookup(params, counters)
+        finally:
+            flush_stats_counters(counters)
+
+    def _lookup(
+        self, params: "LookupHandlerParams", counters: Redis | None
+    ) -> Dict[str, Any]:
         if self.ctx.statsd is not None:
             statsd = self.ctx.statsd.pipeline()
         else:
@@ -1065,7 +1082,7 @@ class LookupHandler(APIHandler):
 
         if self.ctx.config.stats.user_agents:
             update_user_agent_counter(
-                self.ctx.redis,
+                counters,
                 params.application_id,
                 str(self.user_agent),
                 self.user_ip,
@@ -1130,7 +1147,7 @@ class LookupHandler(APIHandler):
                 # searcher returns matches above the score threshold, best
                 # first, so any first match is one the response includes.
                 if matches and self.ctx.config.stats.track_lookups:
-                    update_track_lookup_counter(self.ctx.redis, matches[0].track_id)
+                    update_track_lookup_counter(counters, matches[0].track_id)
                 if statsd is not None:
                     statsd.incr("api.lookup.searches.total")
                     statsd.incr("api.lookup.matches.total", len(matches))
@@ -1156,7 +1173,7 @@ class LookupHandler(APIHandler):
                 results = []  # type: ignore
                 fps.append({"index": p.index, "results": results})
                 track_ids = self._inject_results(results, result_map, matches)
-                self._count_lookup(params, bool(track_ids))
+                self._count_lookup(params, bool(track_ids), counters)
                 logger.debug(
                     "Lookup from %s: %s", params.application_id, list(track_ids)
                 )
@@ -1164,7 +1181,7 @@ class LookupHandler(APIHandler):
             response["results"] = results = []
             result_map = {}
             self._inject_results(results, result_map, all_matches[0])
-            self._count_lookup(params, bool(result_map))
+            self._count_lookup(params, bool(result_map), counters)
             logger.debug("Lookup from %s: %s", params.application_id, result_map.keys())
 
         if self.ctx.config.website.search_return_metadata:

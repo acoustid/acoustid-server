@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple, Union
 
 from redis import Redis
+from redis.client import Pipeline
 from sqlalchemy import Date, sql
 from sqlalchemy.dialects.postgresql import insert
 
@@ -125,6 +126,20 @@ def unpack_lookup_stats_key(key: Union[str, bytes]) -> LookupStatsKey:
             date, hour, int(application_id), type, int(account_id), int(key_id) or None
         )
     raise ValueError("invalid lookup stats key")
+
+
+def flush_stats_counters(pipe: Pipeline) -> None:
+    """Send the counter increments collected in a pipeline.
+
+    Like a single increment, losing them does not affect the request that
+    counted them, so a failure is logged and not raised.
+    """
+    if not len(pipe):
+        return
+    try:
+        pipe.execute()
+    except Exception:
+        logger.warning("Can't update stats counters", exc_info=True)
 
 
 def update_lookup_counter(

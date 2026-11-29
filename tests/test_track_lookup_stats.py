@@ -5,6 +5,7 @@ import datetime
 from unittest import mock
 
 import pytest
+from redis.client import Pipeline
 from sqlalchemy import sql
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
@@ -57,9 +58,10 @@ def stored_counts(ctx: ScriptContext) -> dict[tuple[datetime.date, int], int]:
 @pytest.fixture(autouse=True)
 def clean():
     assert tests.script is not None
-    track_lookups = tests.script.config.stats.track_lookups
+    stats = tests.script.config.stats
+    saved = (stats.track_lookups, stats.user_agents)
     yield
-    tests.script.config.stats.track_lookups = track_lookups
+    stats.track_lookups, stats.user_agents = saved
     with tests.script.context() as ctx:
         clear_redis(ctx)
         ctx.db.get_app_db().execute(schema.stats_track_lookups.delete())
@@ -211,6 +213,50 @@ def test_lookup_counts_the_top_result(ctx: ScriptContext) -> None:
 
     key = track_lookup_stats_key(1)
     assert ctx.redis.hgetall(key) == {f"{TODAY.isoformat()}:1".encode(): b"2"}
+
+
+@with_script_context
+def test_lookup_sends_its_counters_in_one_round_trip(ctx: ScriptContext) -> None:
+    """A batch of three matched fingerprints (the unsuffixed one from
+    lookup(), .0 and .1) counts the user agent once and each fingerprint
+    twice, per application and per track. All seven go to redis together,
+    none on their own."""
+    clear_redis(ctx)
+    ctx.config.stats.track_lookups = True
+    ctx.config.stats.user_agents = True
+    add_matching_fingerprint(ctx)
+
+    direct: list[str] = []
+    real_execute_command = ctx.redis.execute_command
+
+    def execute_command(*args, **kwargs):
+        direct.append(args[0])
+        return real_execute_command(*args, **kwargs)
+
+    sent: list[list[str]] = []
+    real_execute = Pipeline.execute
+
+    def execute(pipe, *args, **kwargs):
+        sent.append([cmd[0][0] for cmd in pipe.command_stack])
+        return real_execute(pipe, *args, **kwargs)
+
+    with mock.patch.object(ctx.redis, "execute_command", execute_command):
+        with mock.patch.object(Pipeline, "execute", execute):
+            lookup(
+                ctx,
+                batch="1",
+                **{
+                    "fingerprint.0": TEST_1_FP,
+                    "duration.0": str(TEST_1_LENGTH),
+                    "fingerprint.1": TEST_1_FP,
+                    "duration.1": str(TEST_1_LENGTH),
+                },
+            )
+
+    assert "HINCRBY" not in direct
+    assert sent == [["HINCRBY"] * 7]
+    key = track_lookup_stats_key(1)
+    assert ctx.redis.hgetall(key) == {f"{TODAY.isoformat()}:1".encode(): b"3"}
 
 
 @with_script_context
