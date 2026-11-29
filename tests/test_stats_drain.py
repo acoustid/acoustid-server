@@ -65,8 +65,8 @@ def test_take_renames_reads_and_deletes(script: Script) -> None:
 
 @with_script
 def test_concurrent_takes_get_the_counts_once(script: Script) -> None:
-    """A second drain of the partition runs after the first one has read the
-    counts and before it has deleted them."""
+    """A second drain of the partition runs after the first one has claimed
+    the hash and before it has read it."""
     redis = script.get_redis()
     redis.hset(KEY, "a", 3)
     other: list[dict[bytes, int]] = []
@@ -75,10 +75,10 @@ def test_concurrent_takes_get_the_counts_once(script: Script) -> None:
         def __getattr__(self, name: str) -> Any:
             return getattr(redis, name)
 
-        def delete(self, *names: str) -> Any:
+        def pipeline(self, *args: Any, **kwargs: Any) -> Any:
             if not other:
                 other.append(take_stats_hash(redis, KEY))
-            return redis.delete(*names)
+            return redis.pipeline(*args, **kwargs)
 
     mine = take_stats_hash(cast(Redis, Interleaved()), KEY)
 

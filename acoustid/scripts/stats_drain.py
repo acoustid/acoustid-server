@@ -44,8 +44,7 @@ def take_stats_hash(redis: Redis, key: str) -> dict[bytes, int]:
 
     A :draining hash left by a drain that died between its two renames is
     taken first, and the live hash is left for the next run. A drain that
-    dies after claiming loses its batch; the claimed hash keeps the live
-    hash's TTL and expires.
+    dies after claiming loses its batch, and the claimed hash expires.
     """
     draining = stats_draining_key(key)
     try:
@@ -60,8 +59,13 @@ def take_stats_hash(redis: Redis, key: str) -> dict[bytes, int]:
     except ResponseError:
         # Nothing to drain, or another drain claimed it first.
         return {}
-    fields = redis.hgetall(claimed)
-    redis.delete(claimed)
+    # One write: the expiry is for a drain that dies before its delete, so
+    # the claimed hash cannot outlive it even if it was renamed without a TTL.
+    pipe = redis.pipeline(transaction=False)
+    pipe.expire(claimed, STATS_COUNTER_TTL)
+    pipe.hgetall(claimed)
+    pipe.delete(claimed)
+    fields = pipe.execute()[1]
     counts = {}
     for field, raw_count in fields.items():
         try:
