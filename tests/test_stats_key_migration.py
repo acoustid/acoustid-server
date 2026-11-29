@@ -34,15 +34,21 @@ def all_keys(partition_key) -> list[str]:
     return [partition_key(p) for p in range(-1, NUM_PARTITIONS)]
 
 
-@pytest.fixture(autouse=True)
-def clean() -> Iterator[None]:
-    yield
+def clear_stats_keys() -> None:
     assert tests.script is not None
     redis = tests.script.get_redis()
     for prefix in ("lookups", "ua"):
         redis.delete(prefix)
         for key in redis.scan_iter(f"{prefix}:*"):
             redis.delete(key)
+
+
+@pytest.fixture(autouse=True)
+def clean() -> Iterator[None]:
+    # Before as well as after: other test modules leave counters behind.
+    clear_stats_keys()
+    yield
+    clear_stats_keys()
 
 
 def test_keys() -> None:
