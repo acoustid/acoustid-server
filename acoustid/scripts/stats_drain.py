@@ -9,11 +9,17 @@ delete loses the batch instead of counting it twice: a lost batch shows as a
 dip, an inflated total can never be told apart from a real one. A write that
 fails with an exception puts the counts back, to be retried.
 
-RENAME takes two keys. Behind Envoy it works only because both names carry
+Two drains of one partition can run at once: tasks are popped from a shared
+queue by any number of workers. Each drain therefore claims the hash by
+renaming it to a name of its own before reading it. RENAME is atomic, so only
+one of them gets it and the other finds nothing.
+
+RENAME takes two keys. Behind Envoy it works only because all the names carry
 the same hash tag, the partition in braces.
 """
 
 import logging
+import uuid
 from collections.abc import Iterable
 
 from redis import Redis
@@ -36,18 +42,26 @@ def is_unknown_application(error: IntegrityError) -> bool:
 def take_stats_hash(redis: Redis, key: str) -> dict[bytes, int]:
     """Take the counters out of a stats hash, non-zero ones only.
 
-    A :draining hash left by a drain that died before its delete is taken
-    first, and the live hash is left for the next run.
+    A :draining hash left by a drain that died between its two renames is
+    taken first, and the live hash is left for the next run. A drain that
+    dies after claiming loses its batch; the claimed hash keeps the live
+    hash's TTL and expires.
     """
     draining = stats_draining_key(key)
-    if not redis.exists(draining):
-        try:
-            redis.rename(key, draining)
-        except ResponseError:
-            # No such key: nothing was counted in this partition.
-            return {}
-    fields = redis.hgetall(draining)
-    redis.delete(draining)
+    try:
+        # Refuses while a leftover :draining exists, which is taken instead.
+        redis.renamenx(key, draining)
+    except ResponseError:
+        # No such key: nothing was counted since the last drain.
+        pass
+    claimed = f"{draining}:{uuid.uuid4().hex}"
+    try:
+        redis.rename(draining, claimed)
+    except ResponseError:
+        # Nothing to drain, or another drain claimed it first.
+        return {}
+    fields = redis.hgetall(claimed)
+    redis.delete(claimed)
     counts = {}
     for field, raw_count in fields.items():
         try:

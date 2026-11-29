@@ -2,10 +2,11 @@
 # Distributed under the MIT license, see the LICENSE file for details.
 
 import datetime
-from typing import Any, Iterator
+from typing import Any, Iterator, cast
 from unittest import mock
 
 import pytest
+from redis import Redis
 from sqlalchemy import sql
 from sqlalchemy.exc import IntegrityError
 
@@ -60,6 +61,29 @@ def test_take_renames_reads_and_deletes(script: Script) -> None:
 
     assert take_stats_hash(redis, KEY) == {b"a": 2}
     assert not redis.exists(KEY, stats_draining_key(KEY))
+
+
+@with_script
+def test_concurrent_takes_get_the_counts_once(script: Script) -> None:
+    """A second drain of the partition runs after the first one has read the
+    counts and before it has deleted them."""
+    redis = script.get_redis()
+    redis.hset(KEY, "a", 3)
+    other: list[dict[bytes, int]] = []
+
+    class Interleaved:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(redis, name)
+
+        def delete(self, *names: str) -> Any:
+            if not other:
+                other.append(take_stats_hash(redis, KEY))
+            return redis.delete(*names)
+
+    mine = take_stats_hash(cast(Redis, Interleaved()), KEY)
+
+    assert sorted([mine, other[0]], key=len) == [{}, {b"a": 3}]
+    assert list(redis.scan_iter(match=f"{KEY}*")) == []
 
 
 @with_script
