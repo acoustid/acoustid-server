@@ -16,6 +16,7 @@ from acoustid.api.v2 import LookupHandler
 from acoustid.cron import create_schedule
 from acoustid.data.stats import (
     TRACK_LOOKUP_STATS_PARTITIONS,
+    delete_old_track_lookup_stats,
     track_lookup_stats_key,
     update_track_lookup_counter,
 )
@@ -255,6 +256,26 @@ def test_cleanup_deletes_rows_past_retention(ctx: ScriptContext) -> None:
     assert sorted(d for d, _ in stored_counts(ctx)) == [cutoff, TODAY]
     # Nothing left to delete is not an error.
     run_cleanup_track_lookup_stats(tests.script)
+
+
+@with_script_context
+def test_cleanup_deletes_a_day_in_batches(ctx: ScriptContext) -> None:
+    cutoff = TODAY - const.STATS_TRACK_LOOKUPS_RETENTION
+    old = cutoff - DAY
+    ctx.db.get_app_db().execute(
+        schema.stats_track_lookups.insert(),
+        [{"date": old, "track_id": i, "lookups": 1} for i in range(1, 8)]
+        + [{"date": cutoff, "track_id": 1, "lookups": 1}],
+    )
+    ctx.db.session.commit()
+
+    with mock.patch.object(
+        ctx.db.session, "commit", wraps=ctx.db.session.commit
+    ) as commit:
+        assert delete_old_track_lookup_stats(ctx.db, batch_size=3) == 7
+    # Batches of 3, 3 and 1, then the empty one that ends the day.
+    assert commit.call_count == 4
+    assert stored_counts(ctx) == {(cutoff, 1): 1}
 
 
 def test_tasks_are_registered_and_scheduled() -> None:

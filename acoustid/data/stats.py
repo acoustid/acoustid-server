@@ -353,6 +353,7 @@ def delete_old_user_lookup_stats(db: AppDB) -> int:
 # counters above already use.
 TRACK_LOOKUP_STATS_PARTITIONS = 256
 TRACK_LOOKUP_STATS_UPSERT_BATCH = 1000
+TRACK_LOOKUP_STATS_DELETE_BATCH = 10000
 
 
 def track_lookup_stats_key(partition: int) -> str:
@@ -410,19 +411,47 @@ def update_track_lookup_stats(
         db.execute(stmt)
 
 
-def delete_old_track_lookup_stats(db: DatabaseContext) -> int:
-    """Delete per-track lookup counts older than the retention period, one day
-    at a time, committing after each day so no single delete gets large."""
+def delete_old_track_lookup_stats(
+    db: DatabaseContext, batch_size: int = TRACK_LOOKUP_STATS_DELETE_BATCH
+) -> int:
+    """Delete per-track lookup counts older than the retention period.
+
+    A day holds a row for every track looked up that day, which can be
+    millions, so each day is deleted in batches of track ids, one commit per
+    batch. Walking the primary key from the last deleted track id means no
+    batch has to skip over the ones deleted before it.
+    """
     table = schema.stats_track_lookups
     today = datetime.datetime.now(datetime.timezone.utc).date()
     cutoff = today - const.STATS_TRACK_LOOKUPS_RETENTION
     total = 0
     while True:
-        # A commit releases the connection, so get it again for every day.
+        # A commit releases the connection, so get it again after each one.
         conn = db.get_app_db()
         oldest = conn.execute(sql.select(sql.func.min(table.c.date))).scalar()
         if oldest is None or oldest >= cutoff:
             return total
-        deleted = conn.execute(table.delete().where(table.c.date == oldest))
-        total += deleted.rowcount
-        db.session.commit()
+        last_track_id = -1
+        while True:
+            batch = (
+                sql.select(table.c.track_id)
+                .where(table.c.date == oldest, table.c.track_id > last_track_id)
+                .order_by(table.c.track_id)
+                .limit(batch_size)
+                .scalar_subquery()
+            )
+            deleted = (
+                db.get_app_db()
+                .execute(
+                    table.delete()
+                    .where(table.c.date == oldest, table.c.track_id.in_(batch))
+                    .returning(table.c.track_id)
+                )
+                .scalars()
+                .all()
+            )
+            db.session.commit()
+            if not deleted:
+                break
+            total += len(deleted)
+            last_track_id = max(deleted)
