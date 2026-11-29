@@ -4,17 +4,15 @@
 import datetime
 import logging
 
-from redis.exceptions import ResponseError
-
 from acoustid.data.stats import (
     TRACK_LOOKUP_STATS_PARTITIONS,
     delete_old_track_lookup_stats,
-    track_lookup_stats_draining_key,
     track_lookup_stats_key,
     unpack_track_lookup_stats_field,
     update_track_lookup_stats,
 )
 from acoustid.script import Script, ScriptContext
+from acoustid.scripts.stats_drain import restore_stats_counts, take_stats_hash
 
 logger = logging.getLogger(__name__)
 
@@ -28,39 +26,20 @@ def run_update_track_lookup_stats(script: Script) -> None:
 
 
 def drain_track_lookup_stats(ctx: ScriptContext, partition: int) -> int:
-    """Move one partition's counters from redis to stats_track_lookups.
-
-    The hash is renamed out of the way first, so lookups arriving during the
-    drain go into a fresh one, and it is deleted only after the commit. A
-    crash before the commit leaves the renamed hash for the next run, which
-    drains it before renaming anything else. A crash between the commit and
-    the delete counts that batch twice, which is acceptable for popularity
-    stats.
-
-    RENAME takes two keys. Behind Envoy it works only because both names
-    carry the same hash tag; see track_lookup_stats_key.
-    """
+    """Move one partition's counters from redis to stats_track_lookups. See
+    acoustid.scripts.stats_drain for what happens on a failure."""
     redis = ctx.redis
     root_key = track_lookup_stats_key(partition)
-    draining_key = track_lookup_stats_draining_key(partition)
-
-    if not redis.exists(draining_key):
-        try:
-            redis.rename(root_key, draining_key)
-        except ResponseError:
-            # No such key: nothing was looked up in this partition.
-            return 0
+    fields = take_stats_hash(redis, root_key)
 
     counts: dict[tuple[datetime.date, int], int] = {}
-    for raw_field, raw_count in redis.hgetall(draining_key).items():
+    for raw_field, count in fields.items():
         try:
             key = unpack_track_lookup_stats_field(raw_field)
-            count = int(raw_count)
         except ValueError:
             logger.warning("Discarding invalid track lookup stats field %r", raw_field)
             continue
-        if count:
-            counts[key] = count
+        counts[key] = count
 
     if counts:
         try:
@@ -68,9 +47,9 @@ def drain_track_lookup_stats(ctx: ScriptContext, partition: int) -> int:
             ctx.db.session.commit()
         except BaseException:
             ctx.db.session.rollback()
+            restore_stats_counts(redis, root_key, fields.items())
             raise
 
-    redis.delete(draining_key)
     return len(counts)
 
 
