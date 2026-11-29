@@ -346,3 +346,83 @@ def delete_old_user_lookup_stats(db: AppDB) -> int:
     table = schema.stats_user_lookups
     cutoff = datetime.date.today() - const.USER_LOOKUP_STATS_RETENTION
     return db.execute(table.delete().where(table.c.date < cutoff)).rowcount
+
+
+# Per-track lookup counts, partitioned by track id so a drain's upsert touches
+# rows no other partition's does. Not lookups:*, which the per-application
+# counters above already use.
+TRACK_LOOKUP_STATS_PARTITIONS = 256
+TRACK_LOOKUP_STATS_UPSERT_BATCH = 1000
+
+
+def track_lookup_stats_key(partition: int) -> str:
+    return f"track_lookups:{partition:02x}"
+
+
+def pack_track_lookup_stats_field(date: datetime.date, track_id: int) -> str:
+    return f"{date.isoformat()}:{track_id}"
+
+
+def unpack_track_lookup_stats_field(
+    field: Union[str, bytes],
+) -> tuple[datetime.date, int]:
+    if isinstance(field, bytes):
+        field = field.decode("utf8")
+    date, track_id = field.split(":")
+    return datetime.date.fromisoformat(date), int(track_id)
+
+
+def update_track_lookup_counter(redis: Redis | None, track_id: int) -> None:
+    if redis is None:
+        return
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    root_key = track_lookup_stats_key(track_id % TRACK_LOOKUP_STATS_PARTITIONS)
+    field = pack_track_lookup_stats_field(today, track_id)
+    try:
+        redis.hincrby(root_key, field, 1)
+    except Exception:
+        # Losing a counter increment does not affect the request that triggered
+        # it, so this is not worth reporting per occurrence.
+        logger.warning("Can't update track lookup stats for %s", field, exc_info=True)
+
+
+def update_track_lookup_stats(
+    db: AppDB, counts: dict[tuple[datetime.date, int], int]
+) -> None:
+    """Add the counts to stats_track_lookups.
+
+    Sorted, so drains that ever run at the same time lock rows in the same
+    order and cannot deadlock.
+    """
+    table = schema.stats_track_lookups
+    rows = [
+        {"date": date, "track_id": track_id, "lookups": count}
+        for (date, track_id), count in sorted(counts.items())
+    ]
+    batch = TRACK_LOOKUP_STATS_UPSERT_BATCH
+    for start in range(0, len(rows), batch):
+        end = start + batch
+        stmt = insert(table).values(rows[start:end])
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[table.c.date, table.c.track_id],
+            set_={"lookups": table.c.lookups + stmt.excluded.lookups},
+        )
+        db.execute(stmt)
+
+
+def delete_old_track_lookup_stats(db: DatabaseContext) -> int:
+    """Delete per-track lookup counts older than the retention period, one day
+    at a time, committing after each day so no single delete gets large."""
+    table = schema.stats_track_lookups
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    cutoff = today - const.STATS_TRACK_LOOKUPS_RETENTION
+    total = 0
+    while True:
+        # A commit releases the connection, so get it again for every day.
+        conn = db.get_app_db()
+        oldest = conn.execute(sql.select(sql.func.min(table.c.date))).scalar()
+        if oldest is None or oldest >= cutoff:
+            return total
+        deleted = conn.execute(table.delete().where(table.c.date == oldest))
+        total += deleted.rowcount
+        db.session.commit()

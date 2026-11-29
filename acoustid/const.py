@@ -57,3 +57,6 @@ USER_LOOKUP_STATS_RETENTION = datetime.timedelta(days=90)
 # Per-IP user agent counts are personal data; the privacy policy promises
 # they are deleted after this long.
 USER_AGENT_STATS_RETENTION = datetime.timedelta(days=90)
+# Per-track daily lookup counts hold no personal data; the limit is there to
+# bound the table's size.
+STATS_TRACK_LOOKUPS_RETENTION = datetime.timedelta(days=30)

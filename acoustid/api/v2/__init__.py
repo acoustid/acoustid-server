@@ -57,6 +57,7 @@ from acoustid.data.meta import fix_meta, lookup_meta
 from acoustid.data.musicbrainz import lookup_metadata
 from acoustid.data.stats import (
     update_lookup_counter,
+    update_track_lookup_counter,
     update_user_agent_counter,
 )
 from acoustid.data.submission import insert_submission, lookup_submission_status
@@ -1120,6 +1121,12 @@ class LookupHandler(APIHandler):
                     max_results=MAX_RESULTS_PER_FINGERPRINT_QUERY,
                 )
                 self.ctx.db.session.close()
+                # The top result only, and only from a fingerprint search: a
+                # trackid query names its track rather than finding it. The
+                # searcher returns matches above the score threshold, best
+                # first, so any first match is one the response includes.
+                if matches:
+                    update_track_lookup_counter(self.ctx.redis, matches[0].track_id)
                 if statsd is not None:
                     statsd.incr("api.lookup.searches.total")
                     statsd.incr("api.lookup.matches.total", len(matches))

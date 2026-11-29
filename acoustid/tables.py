@@ -396,6 +396,26 @@ stats_user_lookups = Table(
     info={"bind_key": "app"},
 )
 
+# Lookups per track per UTC day, counting only the top result of each
+# fingerprint search. The counts are updated in place every few minutes, so
+# fillfactor 80 leaves room on each page for the new row versions to be HOT
+# updates: no index writes, and pruned without VACUUM.
+stats_track_lookups = Table(
+    "stats_track_lookups",
+    metadata,
+    Column("date", Date, primary_key=True),
+    Column("track_id", Integer, primary_key=True),
+    Column("lookups", BigInteger, nullable=False),
+    info={"bind_key": "app"},
+)
+
+# SQLAlchemy 2.0 has no Table option for storage parameters.
+sqlalchemy.event.listen(
+    stats_track_lookups,
+    "after_create",
+    DDL("ALTER TABLE stats_track_lookups SET (fillfactor = 80)"),
+)
+
 stats_user_agents = Table(
     "stats_user_agents",
     metadata,
