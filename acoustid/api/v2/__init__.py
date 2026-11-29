@@ -1063,9 +1063,13 @@ class LookupHandler(APIHandler):
         else:
             statsd = None
 
-        update_user_agent_counter(
-            self.ctx.redis, params.application_id, str(self.user_agent), self.user_ip
-        )
+        if self.ctx.config.stats.user_agents:
+            update_user_agent_counter(
+                self.ctx.redis,
+                params.application_id,
+                str(self.user_agent),
+                self.user_ip,
+            )
 
         assert params.max_duration_diff is not None
 
@@ -1125,7 +1129,7 @@ class LookupHandler(APIHandler):
                 # trackid query names its track rather than finding it. The
                 # searcher returns matches above the score threshold, best
                 # first, so any first match is one the response includes.
-                if matches:
+                if matches and self.ctx.config.stats.track_lookups:
                     update_track_lookup_counter(self.ctx.redis, matches[0].track_id)
                 if statsd is not None:
                     statsd.incr("api.lookup.searches.total")

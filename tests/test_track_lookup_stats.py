@@ -55,8 +55,10 @@ def stored_counts(ctx: ScriptContext) -> dict[tuple[datetime.date, int], int]:
 
 @pytest.fixture(autouse=True)
 def clean():
-    yield
     assert tests.script is not None
+    track_lookups = tests.script.config.stats.track_lookups
+    yield
+    tests.script.config.stats.track_lookups = track_lookups
     with tests.script.context() as ctx:
         clear_redis(ctx)
         ctx.db.get_app_db().execute(schema.stats_track_lookups.delete())
@@ -170,9 +172,7 @@ def test_run_drains_every_partition(ctx: ScriptContext) -> None:
     assert stored_counts(ctx) == {(TODAY, 0): 1, (TODAY, 255): 1, (TODAY, 1000): 1}
 
 
-@with_script_context
-def test_lookup_counts_the_top_result(ctx: ScriptContext) -> None:
-    clear_redis(ctx)
+def add_matching_fingerprint(ctx: ScriptContext) -> None:
     prepare_database(
         ctx.db.get_fingerprint_db(),
         """
@@ -183,22 +183,30 @@ INSERT INTO fingerprint (length, fingerprint, track_id, submission_count)
     )
     ctx.db.session.commit()
 
-    def lookup(**extra: str) -> None:
-        values = {
-            "format": "json",
-            "client": "app1key",
-            "duration": str(TEST_1_LENGTH),
-            "fingerprint": TEST_1_FP,
-            **extra,
-        }
-        builder = EnvironBuilder(method="POST", data=values)
-        resp = LookupHandler(ctx).handle(Request(builder.get_environ()))
-        assert resp.status == "200 OK"
 
-    lookup()
-    lookup()
+def lookup(ctx: ScriptContext, **extra: str) -> None:
+    values = {
+        "format": "json",
+        "client": "app1key",
+        "duration": str(TEST_1_LENGTH),
+        "fingerprint": TEST_1_FP,
+        **extra,
+    }
+    builder = EnvironBuilder(method="POST", data=values)
+    resp = LookupHandler(ctx).handle(Request(builder.get_environ()))
+    assert resp.status == "200 OK"
+
+
+@with_script_context
+def test_lookup_counts_the_top_result(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    ctx.config.stats.track_lookups = True
+    add_matching_fingerprint(ctx)
+
+    lookup(ctx)
+    lookup(ctx)
     # A trackid query names its track; it is not counted.
-    lookup(trackid="eb31d1c3-950e-468b-9e36-e46fa75b1291")
+    lookup(ctx, trackid="eb31d1c3-950e-468b-9e36-e46fa75b1291")
 
     key = track_lookup_stats_key(1)
     assert ctx.redis.hgetall(key) == {f"{TODAY.isoformat()}:1".encode(): b"2"}
@@ -207,15 +215,21 @@ INSERT INTO fingerprint (length, fingerprint, track_id, submission_count)
 @with_script_context
 def test_lookup_without_a_match_counts_nothing(ctx: ScriptContext) -> None:
     clear_redis(ctx)
-    values = {
-        "format": "json",
-        "client": "app1key",
-        "duration": str(TEST_1_LENGTH),
-        "fingerprint": TEST_1_FP,
-    }
-    builder = EnvironBuilder(method="POST", data=values)
-    resp = LookupHandler(ctx).handle(Request(builder.get_environ()))
-    assert resp.status == "200 OK"
+    ctx.config.stats.track_lookups = True
+    lookup(ctx)
+    assert_no_track_counters(ctx)
+
+
+@with_script_context
+def test_lookup_counts_nothing_when_disabled(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    ctx.config.stats.track_lookups = False
+    add_matching_fingerprint(ctx)
+    lookup(ctx)
+    assert_no_track_counters(ctx)
+
+
+def assert_no_track_counters(ctx: ScriptContext) -> None:
     for partition in range(TRACK_LOOKUP_STATS_PARTITIONS):
         assert not ctx.redis.exists(track_lookup_stats_key(partition))
 
