@@ -10,12 +10,14 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from flask import Flask
+from flask.testing import FlaskClient
 from rauth import OAuth2Service
 from sqlalchemy import sql
 
 from acoustid import tables as schema
 from acoustid.data.email import set_account_email
 from tests import make_web_application
+from tests.test_web_session import assert_expires_in_session_lifetime
 
 
 @pytest.fixture()
@@ -40,7 +42,10 @@ def b64(data: dict[str, Any]) -> str:
 
 
 def google_login(
-    app: Flask, monkeypatch: pytest.MonkeyPatch, claims: dict[str, Any]
+    app: Flask,
+    monkeypatch: pytest.MonkeyPatch,
+    claims: dict[str, Any],
+    client: FlaskClient | None = None,
 ) -> int:
     """Signs in through the Google callback, with the token endpoint faked to
     return an ID token with these claims. Returns the signed-in account."""
@@ -51,7 +56,8 @@ def google_login(
         "get_raw_access_token",
         lambda self, *args, **kwargs: SimpleNamespace(content=content),
     )
-    client = app.test_client()
+    if client is None:
+        client = app.test_client()
     with client.session_transaction() as flask_session:
         flask_session["google_login_token"] = "state"
     rv = client.get("/login/google", query_string={"code": "c", "state": "state"})
@@ -79,6 +85,16 @@ def test_requests_the_email_scope(app: Flask) -> None:
     rv = app.test_client().get("/login/google")
     query = parse_qs(urlparse(rv.headers["Location"]).query)
     assert query["scope"] == ["openid email"]
+
+
+def test_sign_in_lasts_the_session_lifetime(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = app.test_client()
+    claims = {"sub": uuid.uuid4().hex}
+    google_login(app, monkeypatch, claims, client=client)
+
+    assert_expires_in_session_lifetime(client)
 
 
 @pytest.mark.parametrize("verified", [True, "true"])

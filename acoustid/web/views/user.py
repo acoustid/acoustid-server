@@ -100,6 +100,7 @@ def find_or_create_musicbrainz_user(mb_user_name):
 
 def login_user_and_redirect(user_id, return_url=None):
     session["id"] = user_id
+    session.permanent = True
     if not return_url:
         return_url = request.values.get("return_url")
     if return_url and is_our_url(return_url):
