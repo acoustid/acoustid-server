@@ -526,6 +526,9 @@ def main():
     )
     ap.add_argument("--seed", type=int, default=1)
     args = ap.parse_args()
+    if args.window <= 0 or args.step <= 0 or args.window % args.step:
+        # barcode.py sums whole steps into windows.
+        ap.error("--window must be a positive multiple of --step")
 
     random_fps = [
         to_u32(r["fingerprint"]) for r in load_jsonl(f"{args.data}/random.jsonl")

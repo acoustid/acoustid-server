@@ -43,7 +43,8 @@ between the `BEGIN/END BARCODE_BASIS` markers in `barcode.py` come from
 
    `--current` also scores the constants that are in `barcode.py` now, so the
    two can be compared on the same held-out recordings. `--window` and
-   `--step` (in frames, 8 per second) change the band length.
+   `--step` (in frames, 8 per second) change the band length; the window
+   must be a multiple of the step, which `barcode.py` relies on.
 
 Fitting with the numbers above takes about an hour and a half on one
 core, most of it in finding where same-audio fingerprints overlap.
