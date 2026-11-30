@@ -1,5 +1,5 @@
 {% extends "_base.html" %}
-{% from "_macros.html" import account_name, fp_mode_switch %}
+{% from "_macros.html" import account_name, fp_barcode, fp_order_switch, swatch_attr %}
 
 {% macro bar(value, maximum) %}
 <div class="bar-cell">
@@ -113,9 +113,9 @@
     {% if fingerprints|length > max_thumbnails %}
     <span class="meta">Drawn for the {{ max_thumbnails }} most submitted</span>
     {% endif %}
-    {% if fingerprints|length > 1 or fingerprint_data %}
+    {% if fingerprints|length > 1 or swatches %}
     <div class="actions">
-      {% if fingerprint_data %}{{ fp_mode_switch() }}{% endif %}
+      {% if swatches|length > 1 %}{{ fp_order_switch() }}{% endif %}
       {% if fingerprints|length > 1 %}<button class="btn primary" id="compare-btn" type="button" disabled>Compare selected</button>{% endif %}
     </div>
     {% endif %}
@@ -127,19 +127,19 @@
           <th class="shrink"></th>
           <th class="shrink"></th>
           <th>ID</th>
-          {% if fingerprint_data %}<th>First 2 minutes</th>{% endif %}
+          {% if swatches %}<th>First 2 minutes</th>{% endif %}
           <th class="num">Length</th>
           <th>Sources</th>
         </tr>
       </thead>
       <tbody id="fingerprints">
         {% for fp in fingerprints %}
-        <tr data-letter="{{ letters[fp.id] }}">
+        <tr data-letter="{{ letters[fp.id] }}"{{ swatch_attr(swatches.get(fp.id)) }}>
           <td class="shrink"><input type="checkbox" value="{{ fp.id }}" aria-label="Select fingerprint {{ fp.id }}"></td>
           <td class="shrink"><span class="letter">{{ letters[fp.id] }}</span></td>
           <td class="mono"><a href="{{ url_for('.fingerprint', fingerprint_id=fp.id) }}">{{ fp.id }}</a></td>
-          {% if fingerprint_data %}
-          <td>{% if fp.id in fingerprint_data %}<canvas class="fp fp-thumb" data-fp="{{ fingerprint_data[fp.id]|tojson }}" data-frames="{{ thumbnail_frames }}"></canvas>{% endif %}</td>
+          {% if swatches %}
+          <td>{% if fp.id in swatches %}{{ fp_barcode(fp.id, barcode) }}{% endif %}</td>
           {% endif %}
           <td class="num">{{ fp.length|duration }}</td>
           <td>{{ bar(fp.submission_count, max_fp_sources) }}</td>

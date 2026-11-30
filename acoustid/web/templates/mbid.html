@@ -1,5 +1,5 @@
 {% extends "_base.html" %}
-{% from "_macros.html" import account_name, fp_mode_switch %}
+{% from "_macros.html" import account_name, fp_barcode, fp_order_switch, swatch_attr %}
 
 {% macro bar(value, maximum) %}
 <div class="bar-cell">
@@ -55,7 +55,7 @@
     {% if (num_disabled and not show_disabled) or representative %}
     <div class="actions">
       {% if num_disabled and not show_disabled %}<a class="small" href="{{ url_for('.mbid', mbid=mbid, disabled='1') }}">Show {{ num_disabled }} disabled link{{ 's' if num_disabled != 1 }}</a>{% endif %}
-      {% if representative %}{{ fp_mode_switch() }}{% endif %}
+      {% if representative|length > 1 %}{{ fp_order_switch() }}{% endif %}
     </div>
     {% endif %}
   </div>
@@ -75,7 +75,7 @@
       </thead>
       <tbody id="acoustids">
         {% for t in tracks %}
-        <tr data-letter="{{ letters[t.id] }}"{% if t.disabled %} class="mbid-disabled"{% endif %}>
+        <tr data-letter="{{ letters[t.id] }}"{% if t.disabled %} class="mbid-disabled"{% endif %}{% if t.id in representative %}{{ swatch_attr(representative[t.id].swatch) }}{% endif %}>
           <td class="shrink">{% if t.other_recordings %}<button type="button" class="row-toggle" aria-expanded="false" aria-controls="links-{{ t.id }}" title="Show all recordings linked to this AcoustID"><span class="chev">▶</span></button>{% endif %}</td>
           <td class="shrink"><span class="letter">{{ letters[t.id] }}</span></td>
           <td>
@@ -89,7 +89,7 @@
             {% endif %}
           </td>
           {% if representative %}
-          <td>{% if t.id in representative %}<a href="{{ url_for('.fingerprint', fingerprint_id=representative[t.id].id) }}"><canvas class="fp fp-thumb" data-fp="{{ representative[t.id].fingerprint|tojson }}" data-frames="{{ thumbnail_frames }}"></canvas></a>{% endif %}</td>
+          <td>{% if t.id in representative %}<a href="{{ url_for('.fingerprint', fingerprint_id=representative[t.id].id) }}">{{ fp_barcode(representative[t.id].id, barcode) }}</a>{% endif %}</td>
           {% endif %}
           <td class="num">{{ (t.fingerprints or 0)|thousands }}</td>
           <td class="num">{{ lengths(t.min_length, t.max_length) }}</td>

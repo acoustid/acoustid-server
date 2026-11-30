@@ -3,15 +3,15 @@
 # Copyright (C) 2026 Lukas Lalinsky
 # Distributed under the MIT license, see the LICENSE file for details.
 
-"""Fit the colors of the fingerprint barcodes (see acoustid/web/static/fp.js).
+"""Fit the colors of the fingerprint barcodes (see acoustid/web/barcode.py).
 
 Reads the files written by extract.py, prints how well the colors keep
 copies of the same audio together and unrelated songs apart (on recordings
 held out from the fit), refits on everything and prints the constants, or
-writes them into fp.js with --write. Needs only numpy:
+writes them into barcode.py with --write. Needs only numpy:
 
     uv run --with numpy scripts/barcode/fit.py barcode-data
-    uv run --with numpy scripts/barcode/fit.py barcode-data --write acoustid/web/static/fp.js
+    uv run --with numpy scripts/barcode/fit.py barcode-data --write acoustid/web/barcode.py
 
 How the colors are chosen:
 
@@ -26,14 +26,17 @@ How the colors are chosen:
   about equally: first to OKLab lightness, the other two to hue and chroma,
   with chroma scaled to what sRGB can show at that lightness and hue.
 - The song swatch is the mean of the window summaries, colored the same
-  way. The page averages it over the audio that all matching fingerprints
-  share, see page_swatches(), so a cut or shifted copy of a song gets the
-  same swatch as the rest.
+  way, from the fingerprint alone ("swatch, whole" in the report). The
+  report also scores page_swatches(), which averages over the audio that
+  all matching fingerprints on a page share, for comparison; the site no
+  longer does that.
 
-The color code in this file mirrors fp.js and site.js; keep them in sync.
+The color code in this file mirrors acoustid/web/barcode.py; keep them in
+sync.
 """
 
 import argparse
+import ast
 import json
 import re
 import zlib
@@ -111,7 +114,7 @@ def find_shared(a, b):
 
 
 def find_offset(a, b, min_overlap):
-    """findOffset() in fp.js: (ber, offset) of the best overlap of b with a at any
+    """(ber, offset) of the best overlap of b with a at any
     offset, b[i] lining up with a[i + offset]. Every 4th frame first, then every
     frame near the best one. None if they never overlap by min_overlap frames."""
     min_overlap = max(min_overlap, min(len(a), len(b)) * 0.5)
@@ -137,7 +140,7 @@ def find_offset(a, b, min_overlap):
     return fine
 
 
-# ---------------------------------------------------------------- colors (fp.js)
+# ---------------------------------------------------------------- colors (barcode.py)
 
 
 def oklab_to_linear(L, a, b):
@@ -188,7 +191,7 @@ def max_chroma(L, hue):
 
 
 def rank_color(t):
-    """Three ranks in 0..1 to a linear sRGB color, like barcodeColor() in fp.js."""
+    """Three ranks in 0..1 to a linear sRGB color, like point_color() in barcode.py."""
     t = np.atleast_2d(t)
     L = 0.45 + 0.43 * t[:, 0]
     u, v = 2 * t[:, 1] - 1, 2 * t[:, 2] - 1
@@ -239,7 +242,7 @@ def delta_e(c1, c2):
 
 
 def swatch_windows(w, window, step, start, end):
-    """barcodeSwatch() in fp.js: the windows within frames [start, end)."""
+    """The windows within frames [start, end), for page_swatches()."""
     starts = np.arange(len(w)) * step
     inside = (starts >= start) & (starts + window <= end)
     if not inside.any():
@@ -470,41 +473,36 @@ def evaluate(basis, recordings, random_fps, rng):
 # ---------------------------------------------------------------- output
 
 
-def js_block(d):
+def py_block(d):
     def nums(xs, digits):
         return "[" + ", ".join(f"{x:.{digits}f}" for x in xs) + "]"
 
     def rows(name, xss, digits):
         return (
-            f"  {name}: [\n"
-            + "".join(f"    {nums(xs, digits)},\n" for xs in xss)
-            + "  ],\n"
+            f'    "{name}": [\n'
+            + "".join(f"        {nums(xs, digits)},\n" for xs in xss)
+            + "    ],\n"
         )
 
     return (
-        "const BARCODE_BASIS = {\n"
-        f"  window: {d['window']},\n"
-        f"  step: {d['step']},\n"
-        f"  mean: {nums(d['mean'], 5)},\n"
-        f"  std: {nums(d['std'], 5)},\n"
+        "BARCODE_BASIS = {\n"
+        f'    "window": {d['window']},\n'
+        f'    "step": {d['step']},\n'
+        f'    "mean": {nums(d['mean'], 5)},\n'
+        f'    "std": {nums(d['std'], 5)},\n'
         + rows("axes", d["axes"], 5)
         + rows("quantiles", d["quantiles"], 4)
-        + "};\n"
+        + "}  # fmt: skip\n"
     )
 
 
-BLOCK_RE = re.compile(
-    r"(// BEGIN BARCODE_BASIS[^\n]*\n).*?(// END BARCODE_BASIS)", re.S
-)
+BLOCK_RE = re.compile(r"(# BEGIN BARCODE_BASIS[^\n]*\n).*?(# END BARCODE_BASIS)", re.S)
 
 
 def read_basis(path):
-    """The basis currently in fp.js."""
+    """The basis currently in barcode.py."""
     text = BLOCK_RE.search(open(path).read()).group(0)
-    body = text[text.index("{") : text.rindex("}") + 1]
-    body = re.sub(r"(\w+):", r'"\1":', body)
-    body = re.sub(r",(\s*[\]}])", r"\1", body)
-    return json.loads(body)
+    return ast.literal_eval(text[text.index("{") : text.rindex("}") + 1])
 
 
 def main():
@@ -517,15 +515,20 @@ def main():
         "--step", type=int, default=40, help="frames between bands (default 40, ~5 s)"
     )
     ap.add_argument(
-        "--write", metavar="FP_JS", help="write the fitted constants into this fp.js"
+        "--write",
+        metavar="BARCODE_PY",
+        help="write the fitted constants into this barcode.py",
     )
     ap.add_argument(
         "--current",
-        metavar="FP_JS",
-        help="also evaluate the constants currently in this fp.js",
+        metavar="BARCODE_PY",
+        help="also evaluate the constants currently in this barcode.py",
     )
     ap.add_argument("--seed", type=int, default=1)
     args = ap.parse_args()
+    if args.window <= 0 or args.step <= 0 or args.window % args.step:
+        # barcode.py sums whole steps into windows.
+        ap.error("--window must be a positive multiple of --step")
 
     random_fps = [
         to_u32(r["fingerprint"]) for r in load_jsonl(f"{args.data}/random.jsonl")
@@ -560,7 +563,7 @@ def main():
         f"  {d['_stats']['windows']} windows, {d['_stats']['noise_windows']} aligned same-audio windows, "
         f"song / mastering variance per axis: {d['_stats']['song_to_mastering']}"
     )
-    block = js_block(d)
+    block = py_block(d)
     if args.write:
         text = open(args.write).read()
         if not BLOCK_RE.search(text):

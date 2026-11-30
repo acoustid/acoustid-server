@@ -709,9 +709,41 @@ def test_track_page_fingerprints(app: Flask, track_fingerprints) -> None:
     rv = client.get("/track/eb31d1c3-950e-468b-9e36-e46fa75b1291")
     assert rv.status_code == 200
     a, b, c = track_fingerprints
-    assert 'class="fp fp-thumb"' in rv.text
+    assert 'class="fp-barcode"' in rv.text
     assert "How similar are they?" in rv.text
     assert "/fingerprint/%d/compare/%d" % (a, b) in rv.text
+
+
+def test_track_page_links_barcodes(app: Flask, track_fingerprints) -> None:
+    rv = app.test_client().get("/track/eb31d1c3-950e-468b-9e36-e46fa75b1291")
+    assert rv.status_code == 200
+    a, b, c = track_fingerprints
+    # Images the browser loads as they scroll into view, not data in the page.
+    assert 'src="/fingerprint/%d/barcode.svg?v=1"' % a in rv.text
+    assert 'loading="lazy"' in rv.text
+    assert "data-fp=" not in rv.text
+    # The swatches, for ordering the rows by color.
+    assert rv.text.count("data-swatch=") == 3
+    assert "data-fp-order" in rv.text
+
+
+def test_fingerprint_barcode(app: Flask, track_fingerprints) -> None:
+    a, b, c = track_fingerprints
+    client = app.test_client()
+    with client.session_transaction() as flask_session:
+        flask_session["id"] = 1
+    rv = client.get("/fingerprint/%d/barcode.svg?v=1" % a)
+    assert rv.status_code == 200
+    assert rv.mimetype == "image/svg+xml"
+    assert rv.text.startswith("<svg ")
+    assert "immutable" in rv.headers["Cache-Control"]
+    # Even for a signed-in user, nothing in it depends on who asks.
+    assert "Cookie" not in rv.headers.get("Vary", "")
+
+
+def test_fingerprint_barcode_not_found(app: Flask) -> None:
+    rv = app.test_client().get("/fingerprint/987654321/barcode.svg")
+    assert rv.status_code == 404
 
 
 def test_track_page_draws_only_the_most_submitted_fingerprints(
@@ -733,15 +765,15 @@ def test_track_page_draws_only_the_most_submitted_fingerprints(
         rv = app.test_client().get("/track/eb31d1c3-950e-468b-9e36-e46fa75b1291")
     assert rv.status_code == 200
     # Above the limit there are still drawings, of the most submitted ones.
-    assert rv.text.count('class="fp fp-thumb"') == 2
+    assert rv.text.count('class="fp-barcode"') == 2
     assert "Drawn for the 2 most submitted" in rv.text
     # a and b have one submission each, so b, the later one, is left out.
     rows = {
         fp: next(r for r in rv.text.split("<tr") if '/fingerprint/%d">' % fp in r)
         for fp in (a, b, c)
     }
-    assert "fp-thumb" in rows[a] and "fp-thumb" in rows[c]
-    assert "fp-thumb" not in rows[b]
+    assert "fp-barcode" in rows[a] and "fp-barcode" in rows[c]
+    assert "fp-barcode" not in rows[b]
 
 
 def test_track_page_lists_most_submitted_fingerprints_first(

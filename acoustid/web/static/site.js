@@ -46,56 +46,28 @@ document.addEventListener("DOMContentLoaded", () => {
     drawFingerprint(canvas, JSON.parse(canvas.dataset.fp), { length: frames });
   }
 
-  // Switching the thumbnails between raw bits and color barcodes. The choice
-  // is remembered, and the barcodes are only computed when first shown.
-  const thumbs = [...document.querySelectorAll("canvas.fp-thumb[data-fp]")].map((canvas) => ({
-    canvas,
-    data: JSON.parse(canvas.dataset.fp),
-    length: canvas.dataset.frames ? Number(canvas.dataset.frames) : null,
-  }));
-  const modeSwitches = document.querySelectorAll("[data-fp-mode]");
-  if (thumbs.length && modeSwitches.length) {
-    let swatches = null;
-    const show = (mode) => {
-      if (mode === "colors" && !swatches) {
-        for (const t of thumbs) t.windows = barcodeWindows(t.data, { length: t.length });
-        swatches = barcodeSwatches(thumbs);
-      }
-      thumbs.forEach((t, i) => {
-        if (mode === "colors") {
-          drawBarcode(t.canvas, t.windows, { length: t.length, swatch: swatches[i] });
-        } else {
-          drawFingerprint(t.canvas, t.data, { length: t.length });
-        }
-        t.canvas.classList.toggle("is-barcode", mode === "colors");
-      });
-      for (const group of modeSwitches) setPressed(group, group.querySelector(`[data-mode="${mode}"]`));
-      for (const group of orderSwitches) group.hidden = mode !== "colors";
-      if (mode !== "colors") sortRows("sources");
-    };
-
-    // With colors shown, the rows can also be ordered by color: the first row,
-    // then always the one whose swatch is closest to any taken so far, so
-    // rows that sound alike end up together and the odd ones come last. An
-    // expanded row moves with its row, and rows without a swatch stay at the
-    // end in their original order.
-    const orderSwitches = document.querySelectorAll("[data-fp-order]");
-    const tbody = thumbs[0].canvas.closest("tbody");
+  // Ordering the rows with barcodes by color: the first row, then always the
+  // one whose swatch is closest to any taken so far, so rows that sound alike
+  // end up together and the odd ones come last. An expanded row moves with
+  // its row, and rows without a swatch stay at the end in their original
+  // order. The swatches are ranks on the three color directions, written by
+  // the server.
+  const orderSwitches = document.querySelectorAll("[data-fp-order]");
+  const firstSwatch = document.querySelector("tr[data-swatch]");
+  if (orderSwitches.length && firstSwatch) {
+    const tbody = firstSwatch.closest("tbody");
     const rows = [...tbody.children].filter((tr) => !tr.classList.contains("links-row"));
     const details = new Map(rows.map((tr) => {
       const next = tr.nextElementSibling;
       return [tr, next?.classList.contains("links-row") ? next : null];
     }));
+    const points = new Map(rows.filter((tr) => tr.dataset.swatch).map((tr) => [
+      tr, tr.dataset.swatch.split(" ").map((x) => 2 * Number(x) - 1),
+    ]));
+    const dist = (a, b) => points.get(a).reduce((sum, x, k) => sum + (x - points.get(b)[k]) ** 2, 0);
     const sortRows = (order) => {
       let sorted = rows;
-      if (order === "color" && swatches) {
-        const points = new Map();
-        thumbs.forEach((t, i) => {
-          if (!swatches[i]) return;
-          const { t: ranks, u, v } = barcodePoint(swatches[i]);
-          points.set(t.canvas.closest("tr"), [2 * ranks[0] - 1, u, v]);
-        });
-        const dist = (a, b) => points.get(a).reduce((sum, x, k) => sum + (x - points.get(b)[k]) ** 2, 0);
+      if (order === "color") {
         const left = rows.filter((tr) => points.has(tr));
         sorted = left.length ? [left.shift()] : [];
         const nearest = new Map(left.map((tr) => [tr, dist(tr, sorted[0])]));
@@ -117,18 +89,6 @@ document.addEventListener("DOMContentLoaded", () => {
       group.addEventListener("click", (e) => {
         const order = e.target.closest("button[data-order]")?.dataset.order;
         if (order) sortRows(order);
-      });
-    }
-
-    let saved = null;
-    try { saved = localStorage.getItem("fp-thumb-mode"); } catch {}
-    if (saved === "colors") show("colors");
-    for (const group of modeSwitches) {
-      group.addEventListener("click", (e) => {
-        const mode = e.target.closest("button[data-mode]")?.dataset.mode;
-        if (!mode) return;
-        show(mode);
-        try { localStorage.setItem("fp-thumb-mode", mode); } catch {}
       });
     }
   }
