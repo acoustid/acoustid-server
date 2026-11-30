@@ -71,3 +71,13 @@ def count_mail(metric: str, **tags: str) -> None:
         return
     labels = "".join(",%s=%s" % item for item in sorted(tags.items()))
     statsd.incr("mail." + metric + labels)
+
+
+def count_web(metric: str, **tags: str) -> None:
+    """Count a website event as web.<metric> in statsd. Same rules as
+    count_mail: tags only ever low-cardinality values."""
+    statsd = current_app.acoustid_script.statsd  # type: ignore
+    if statsd is None:
+        return
+    labels = "".join(",%s=%s" % item for item in sorted(tags.items()))
+    statsd.incr("web." + metric + labels)
