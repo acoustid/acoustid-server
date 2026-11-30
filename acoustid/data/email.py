@@ -492,15 +492,17 @@ def delete_expired_email_signins(conn: AppDB) -> int:
 EMAIL_ACCOUNT_NAME = "Email Account"
 
 
-def find_or_create_email_account(conn: AppDB, email: str, ip: str | None) -> int:
+def find_or_create_email_account(
+    conn: AppDB, email: str, ip: str | None
+) -> tuple[int, bool]:
     """The account with this verified address, made if there is none.
 
     The address is verified: whoever calls this has just used a link or code
-    sent to it.
+    sent to it. Also says whether the account was made by this call.
     """
     account_id = find_account_by_email(conn, email)
     if account_id is not None:
-        return account_id
+        return account_id, False
     account = schema.account
     stmt = (
         account.insert()
@@ -516,9 +518,9 @@ def find_or_create_email_account(conn: AppDB, email: str, ip: str | None) -> int
     account_id = conn.execute(stmt).scalar_one()
     if set_account_email(conn, account_id, email):
         savepoint.commit()
-        return account_id
+        return account_id, True
     # Another request made an account with the address first. Drop ours.
     savepoint.rollback()
     account_id = find_account_by_email(conn, email)
     assert account_id is not None
-    return account_id
+    return account_id, False

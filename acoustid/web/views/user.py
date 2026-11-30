@@ -3,8 +3,12 @@ import hmac
 import json
 import logging
 import secrets
+import time
+from collections.abc import Callable
 from typing import Any
 
+import requests
+import urllib3
 from flask import (
     Blueprint,
     abort,
@@ -32,11 +36,23 @@ from acoustid.data.email import (
 from acoustid.models import Account, AccountGoogle
 from acoustid.utils import generate_api_key
 from acoustid.web import db
-from acoustid.web.utils import is_our_url, require_user
+from acoustid.web.utils import count_web, is_our_url, require_user
 
 logger = logging.getLogger(__name__)
 
 user_page = Blueprint("user", __name__)
+
+
+# Why a sign-in failed, as counted in web.login_failures_total. A small fixed
+# set: the reason is a Prometheus label.
+EXPIRED_LINK = "expired_link"  # an email link or code, or an OAuth2 code, that is used up or expired
+WRONG_CODE = "wrong_code"  # a mistyped email code
+STATE_MISMATCH = "state_mismatch"  # the OAuth2 state did not match the session
+PROVIDER_ERROR = (
+    "provider_error"  # Google or MusicBrainz unreachable or answering nonsense
+)
+REFUSED = "refused"  # too many wrong codes
+OTHER = "other"  # anything unexpected
 
 
 class LoginError(Exception):
@@ -47,9 +63,82 @@ class LoginError(Exception):
     message on the login page, rather than reported as server errors.
     """
 
-    def __init__(self, message, log_message=None):
+    def __init__(self, message, log_message=None, reason=OTHER):
         super(LoginError, self).__init__(log_message or message)
         self.message = message
+        self.reason = reason
+
+
+def count_login(method: str, new_account: bool) -> None:
+    """A successful sign-in, by email, google or musicbrainz; new_account
+    when this sign-in made the account."""
+    count_web(
+        "logins_total", method=method, new_account="true" if new_account else "false"
+    )
+
+
+def count_login_failure(method: str, reason: str) -> None:
+    count_web("login_failures_total", method=method, reason=reason)
+
+
+# How long to wait before each retry of a request to Google or MusicBrainz
+# that failed to connect. MusicBrainz has been seen dropping about one in
+# ten new connections, so one retry turns most of those into a sign-in.
+RETRY_DELAYS = (0.25, 0.5)
+# For the requests to Google and MusicBrainz: (connect, read) in seconds.
+OAUTH_TIMEOUT = (5, 15)
+
+
+def never_sent(error: requests.RequestException) -> bool:
+    """Whether a request failed while connecting, before it was sent.
+
+    A TLS error can in principle come after the request went out; on the
+    fresh connection these requests use it is nearly always the handshake.
+    Where it was not, the retry of a token exchange fails with invalid_grant,
+    an ordinary failed sign-in: an authorization code is only good once.
+    """
+    if isinstance(
+        error, (requests.exceptions.ConnectTimeout, requests.exceptions.SSLError)
+    ):
+        return True
+    if isinstance(error, requests.exceptions.ConnectionError) and error.args:
+        reason = getattr(error.args[0], "reason", None)
+        return isinstance(reason, urllib3.exceptions.NewConnectionError)
+    return False
+
+
+def connection_failed(error: requests.RequestException) -> bool:
+    """Whether a request can simply be sent again: for a plain GET, any
+    failure to connect or to get a response."""
+    return isinstance(
+        error, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)
+    )
+
+
+def with_retries(
+    call: Callable[[], Any],
+    retry: Callable[[requests.RequestException], bool],
+    what: str,
+) -> Any:
+    for delay in RETRY_DELAYS + (None,):
+        try:
+            return call()
+        except requests.RequestException as e:
+            if delay is None or not retry(e):
+                raise
+            logger.info("%s failed (%s), retrying", what, type(e).__name__)
+            time.sleep(delay)
+
+
+def provider_error(provider: str, step: str, error: Exception) -> LoginError:
+    """A network error talking to Google or MusicBrainz. Only the exception's
+    type is logged: its text can carry the URL, and a userinfo URL can carry
+    the access token."""
+    return LoginError(
+        "%s sign-in failed. Please try again." % (provider,),
+        "%s %s request failed: %s" % (provider, step, type(error).__name__),
+        reason=PROVIDER_ERROR,
+    )
 
 
 @user_page.route("/login", methods=["GET", "POST"])
@@ -82,10 +171,12 @@ def render_login_page(
     return make_response(body, status)
 
 
-def find_or_create_musicbrainz_user(mb_user_name):
+def find_or_create_musicbrainz_user(mb_user_name: str) -> tuple[Account, bool]:
+    """The account linked to this MusicBrainz user, made if there is none.
+    Also says whether it was made by this call."""
     user = db.session.query(Account).filter_by(mbuser=mb_user_name).first()
     if user is not None:
-        return user
+        return user, False
 
     user = Account()
     user.name = mb_user_name
@@ -95,11 +186,14 @@ def find_or_create_musicbrainz_user(mb_user_name):
     db.session.add(user)
     db.session.flush()
 
-    return user
+    return user, True
 
 
-def login_user_and_redirect(user_id, return_url=None):
+def login_user_and_redirect(user_id, method, new_account, return_url=None):
+    """Sign in with Google or MusicBrainz. Email sign-ins set the session in
+    signin.sign_in and are counted there."""
     session["id"] = user_id
+    count_login(method, new_account)
     if not return_url:
         return_url = request.values.get("return_url")
     if return_url and is_our_url(return_url):
@@ -138,16 +232,19 @@ def check_login_token(session_key, state):
         raise LoginError(
             "Your sign-in session has expired. Please try again.",
             "no %s in the session to check the OAuth2 state against" % (session_key,),
+            reason=STATE_MISMATCH,
         )
     if not state:
         raise LoginError(
             "Your sign-in session has expired. Please try again.",
             "no state in the OAuth2 callback to check %s against" % (session_key,),
+            reason=STATE_MISMATCH,
         )
     if not hmac.compare_digest(token.encode("utf-8"), state.encode("utf-8")):
         raise LoginError(
             "Your sign-in session has expired. Please try again.",
             "%s does not match the state in the OAuth2 callback" % (session_key,),
+            reason=STATE_MISMATCH,
         )
 
 
@@ -204,13 +301,26 @@ def finish_musicbrainz_oauth2(code: str) -> tuple[dict[str, Any], str]:
 
     check_login_token("mb_login_token", state.get("token"))
 
-    token_response = musicbrainz.get_raw_access_token(
-        data={
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": url_for(".musicbrainz_login", _external=True),
-        },
-    )
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": url_for(".musicbrainz_login", _external=True),
+    }
+    try:
+        token_response = with_retries(
+            lambda: musicbrainz.get_raw_access_token(data=data, timeout=OAUTH_TIMEOUT),
+            never_sent,
+            "MusicBrainz token request",
+        )
+    except requests.RequestException as e:
+        raise provider_error("MusicBrainz", "token", e)
+    if token_response.status_code >= 500:
+        raise LoginError(
+            "MusicBrainz sign-in failed. Please try again.",
+            "MusicBrainz token endpoint failed (status=%r)"
+            % (token_response.status_code,),
+            reason=PROVIDER_ERROR,
+        )
     try:
         token = json.loads(token_response.content)
     except ValueError:
@@ -218,6 +328,7 @@ def finish_musicbrainz_oauth2(code: str) -> tuple[dict[str, Any], str]:
             "MusicBrainz sign-in failed. Please try again.",
             "MusicBrainz token endpoint returned a non-JSON body (status=%r)"
             % (token_response.status_code,),
+            reason=PROVIDER_ERROR,
         )
 
     if "access_token" not in token:
@@ -238,11 +349,19 @@ def finish_musicbrainz_oauth2(code: str) -> tuple[dict[str, Any], str]:
                 token.get("error_description"),
                 sorted(token),
             ),
+            reason=EXPIRED_LINK,
         )
 
     auth_session = musicbrainz.get_session(token["access_token"])
 
-    userinfo_response = auth_session.get("oauth2/userinfo")
+    try:
+        userinfo_response = with_retries(
+            lambda: auth_session.get("oauth2/userinfo", timeout=OAUTH_TIMEOUT),
+            connection_failed,
+            "MusicBrainz userinfo request",
+        )
+    except requests.RequestException as e:
+        raise provider_error("MusicBrainz", "userinfo", e)
     try:
         userinfo = userinfo_response.json()
     except ValueError:
@@ -251,6 +370,7 @@ def finish_musicbrainz_oauth2(code: str) -> tuple[dict[str, Any], str]:
             "MusicBrainz sign-in failed. Please try again.",
             "MusicBrainz userinfo endpoint returned a non-JSON body (status=%r)"
             % (userinfo_response.status_code,),
+            reason=PROVIDER_ERROR,
         )
 
     if not userinfo.get("sub"):
@@ -258,6 +378,7 @@ def finish_musicbrainz_oauth2(code: str) -> tuple[dict[str, Any], str]:
             "MusicBrainz sign-in failed. Please try again.",
             "MusicBrainz userinfo response carries no sub (keys=%r)"
             % (sorted(userinfo),),
+            reason=PROVIDER_ERROR,
         )
 
     return state, userinfo["sub"]
@@ -272,10 +393,12 @@ def handle_musicbrainz_oauth2_login() -> Response:
     if "link" in state:
         return finish_musicbrainz_link(state, mb_user_name)
 
-    user = find_or_create_musicbrainz_user(mb_user_name)
+    user, created = find_or_create_musicbrainz_user(mb_user_name)
     logger.info('MusicBrainz user %s "%s" logged in', user.id, user.name)
 
-    return login_user_and_redirect(user.id, return_url=state.get("return_url"))
+    return login_user_and_redirect(
+        user.id, "musicbrainz", created, return_url=state.get("return_url")
+    )
 
 
 class MusicBrainzLinkConflict(LoginError):
@@ -363,16 +486,23 @@ def finish_musicbrainz_link(state: dict[str, Any], mb_user_name: str) -> Respons
 
 @user_page.route("/login/musicbrainz")
 def musicbrainz_login():
+    # Someone signed in coming back here is linking an account, not signing
+    # in (the login page sends them away), and is not counted as a sign-in.
+    signing_in = "id" not in session
     try:
         response = handle_musicbrainz_oauth2_login()
         db.session.commit()
     except LoginError as e:
         logger.warning("MusicBrainz login failed: %s", e)
         db.session.rollback()
+        if signing_in:
+            count_login_failure("musicbrainz", e.reason)
         return musicbrainz_error_redirect(e)
     except Exception:
         logger.exception("MusicBrainz login failed")
         db.session.rollback()
+        if signing_in:
+            count_login_failure("musicbrainz", OTHER)
         return musicbrainz_error_redirect(LoginError("MusicBrainz login failed"))
     return response
 
@@ -392,7 +522,9 @@ def musicbrainz_error_redirect(error: LoginError) -> Response:
     return redirect(url_for(".api_key", _anchor="musicbrainz"))
 
 
-def find_or_create_google_user(google_user_id):
+def find_or_create_google_user(google_user_id: str) -> tuple[Account, bool]:
+    """The account linked to this Google user, made if there is none. Also
+    says whether it was made by this call."""
     user = (
         db.session.query(Account)
         .join(AccountGoogle)
@@ -400,7 +532,7 @@ def find_or_create_google_user(google_user_id):
         .first()
     )
     if user is not None:
-        return user
+        return user, False
 
     user = Account()
     user.name = "Google Account"
@@ -421,7 +553,7 @@ def find_or_create_google_user(google_user_id):
         google_user_id,
     )
 
-    return user
+    return user, True
 
 
 def handle_google_oauth2_login():
@@ -451,15 +583,34 @@ def handle_google_oauth2_login():
     # someone else's, and exchanging it is the whole attack.
     check_login_token("google_login_token", request.args.get("state"))
 
-    response = json.loads(
-        google.get_raw_access_token(
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": url_for(".google_login", _external=True),
-            }
-        ).content
-    )
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": url_for(".google_login", _external=True),
+    }
+    try:
+        token_response = with_retries(
+            lambda: google.get_raw_access_token(data=data, timeout=OAUTH_TIMEOUT),
+            never_sent,
+            "Google token request",
+        )
+    except requests.RequestException as e:
+        raise provider_error("Google", "token", e)
+    if token_response.status_code >= 500:
+        raise LoginError(
+            "Google sign-in failed. Please try again.",
+            "Google token endpoint failed (status=%r)" % (token_response.status_code,),
+            reason=PROVIDER_ERROR,
+        )
+    try:
+        response = json.loads(token_response.content)
+    except ValueError:
+        raise LoginError(
+            "Google sign-in failed. Please try again.",
+            "Google token endpoint returned a non-JSON body (status=%r)"
+            % (token_response.status_code,),
+            reason=PROVIDER_ERROR,
+        )
 
     if "id_token" not in response:
         # Google returns {"error": "invalid_grant"} for an authorization code
@@ -476,6 +627,7 @@ def handle_google_oauth2_login():
                 response.get("error_description"),
                 sorted(response),
             ),
+            reason=EXPIRED_LINK,
         )
 
     # The signature is not checked. That is sound only because the token comes
@@ -486,11 +638,11 @@ def handle_google_oauth2_login():
     payload += "=" * (4 - (len(payload) % 4))
     id_token = json.loads(base64.urlsafe_b64decode(payload))
 
-    user = find_or_create_google_user(id_token["sub"])
+    user, created = find_or_create_google_user(id_token["sub"])
     logger.info('Google user %s "%s" logged in', user.id, user.name)
     store_google_email(user, id_token)
 
-    return login_user_and_redirect(user.id)
+    return login_user_and_redirect(user.id, "google", created)
 
 
 GMAIL_DOMAINS = ("gmail.com", "googlemail.com")
@@ -534,10 +686,12 @@ def google_login():
     except LoginError as e:
         logger.warning("Google login failed: %s", e)
         db.session.rollback()
+        count_login_failure("google", e.reason)
         return redirect(url_for(".login", error=e.message))
     except Exception:
         logger.exception("Google login failed")
         db.session.rollback()
+        count_login_failure("google", OTHER)
         return redirect(url_for(".login", error="Google authentication failed"))
     return response
 
