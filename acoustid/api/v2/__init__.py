@@ -407,34 +407,27 @@ class APIHandler(Handler):
             given.encode("utf-8", "replace"), secret.encode("utf-8", "replace")
         )
 
-    def _rate_limit(self, user_ip, application_id):
-        # type: (str, Optional[int]) -> None
-
-        check_ip_rate_limit = True
+    def _rate_limit(self, user_ip: str, application_id: Optional[int]) -> None:
+        config = self.ctx.config.rate_limiter
+        check_ip_rate_limit = application_id not in config.ip_exempt_applications
         if application_id is not None:
-            application_rate_limit = self.ctx.config.rate_limiter.applications.get(
-                application_id
+            application_rate_limit = config.applications.get(
+                application_id, DEFAULT_APPLICATION_RATE_LIMIT
             )
-            if application_rate_limit is not None:
-                check_ip_rate_limit = False
-            else:
-                application_rate_limit = DEFAULT_APPLICATION_RATE_LIMIT
             if self.rate_limiter.limit(
                 "app", str(application_id), application_rate_limit
             ):
                 self._count_rate_limited("app", application_id)
                 raise errors.TooManyRequests(application_rate_limit)
 
-        global_rate_limit = self.ctx.config.rate_limiter.global_rate_limit
+        global_rate_limit = config.global_rate_limit
         if global_rate_limit is not None:
             if self.rate_limiter.limit("global", "", global_rate_limit):
                 self._count_rate_limited("global", application_id)
                 raise errors.TooManyRequests(global_rate_limit)
 
         if check_ip_rate_limit:
-            ip_rate_limit = self.ctx.config.rate_limiter.ips.get(
-                user_ip, MAX_REQUESTS_PER_SECOND
-            )
+            ip_rate_limit = config.ips.get(user_ip, MAX_REQUESTS_PER_SECOND)
             if self.rate_limiter.limit("ip", user_ip, ip_rate_limit):
                 self._count_rate_limited("ip", application_id)
                 raise errors.TooManyRequests(ip_rate_limit)

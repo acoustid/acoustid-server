@@ -39,6 +39,7 @@ def make_handler(
     handler.ctx.config.rate_limiter.applications = application_rate_limits or {}
     handler.ctx.config.rate_limiter.global_rate_limit = 100.0
     handler.ctx.config.rate_limiter.ips = {}
+    handler.ctx.config.rate_limiter.ip_exempt_applications = set()
     handler.rate_limiter = cast(Any, FakeRateLimiter(reject))
     return handler, statsd
 
@@ -53,8 +54,8 @@ def test_application_rejection_is_counted() -> None:
 
 
 def test_ip_rejection_is_not_tagged_with_the_address() -> None:
-    """The IP bucket is reached whenever the application has no configured
-    limit of its own, so the application id is normally set here."""
+    """The IP bucket is reached for every application not exempt from it, so
+    the application id is normally set here."""
     handler, statsd = make_handler("ip")
 
     with pytest.raises(errors.TooManyRequests):

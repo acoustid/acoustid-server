@@ -72,7 +72,12 @@ threads=1
 import_acoustid=http://data.acoustid.org/replication/acoustid-update-{seq}.xml.bz2
 
 [rate_limiter]
+# The application's own budget, in requests per second. Its requests are
+# still limited per IP address as well.
 #application.123=4
+# Not limited per IP address, for an application that relays its users'
+# traffic through its own servers. The application budget still applies.
+#ip_exempt.application.123=true
 
 [mail]
 #host=smtp.example.com

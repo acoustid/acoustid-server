@@ -594,20 +594,31 @@ class ClusterConfig(BaseConfig):
 class RateLimiterConfig(BaseConfig):
     def __init__(self):
         self.global_rate_limit: float = DEFAULT_GLOBAL_RATE_LIMIT
-        self.ips = {}
-        self.applications = {}
+        self.ips: dict[str, float] = {}
+        self.applications: dict[int, float] = {}
+        # Applications that relay their users' traffic through their own
+        # servers, where one address is the whole application: the per-IP
+        # limit does not apply to them. An application budget alone does not
+        # exempt one, since a key shared by many installs would let one of
+        # them spend the whole budget from a single address.
+        self.ip_exempt_applications: set[int] = set()
 
-    def read_section(self, parser, section):
-        # type: (RawConfigParser, str) -> None
+    def read_section(self, parser: RawConfigParser, section: str) -> None:
+        # Other names are ignored, so a new setting can be added to the
+        # config before the code that reads it is deployed.
         for name in parser.options(section):
             if name == "global":
                 self.global_rate_limit = parser.getfloat(section, name)
-            if name.startswith("ip."):
+            elif name.startswith("ip."):
                 self.ips[name.split(".", 1)[1]] = parser.getfloat(section, name)
             elif name.startswith("application."):
                 self.applications[int(name.split(".", 1)[1])] = parser.getfloat(
                     section, name
                 )
+            elif name.startswith("ip_exempt.application."):
+                application_id = int(name.split(".", 2)[2])
+                if parser.getboolean(section, name):
+                    self.ip_exempt_applications.add(application_id)
 
     def read_env(self, prefix):
         pass  # XXX
