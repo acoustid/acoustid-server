@@ -1,14 +1,13 @@
 import os
-import pickle
 
 from flask import Flask, render_template, request, session
-from flask.sessions import SecureCookieSessionInterface
 from werkzeug.exceptions import HTTPException, NotFound
 
 from acoustid.data.account import BOT_ACCOUNT_ID
 from acoustid.script import Script
 from acoustid.web import db
 from acoustid.web.filters import register_filters
+from acoustid.web.session import SESSION_LIFETIME, SessionInterface
 from acoustid.web.views.admin import admin_page
 from acoustid.web.views.apps import apps_page
 from acoustid.web.views.email import email_page
@@ -39,6 +38,9 @@ def make_application(config_filename=None, tests=False):
         MB_OAUTH_CLIENT_SECRET=config.website.mb_oauth_client_secret,
         GOOGLE_OAUTH_CLIENT_ID=config.website.google_oauth_client_id,
         GOOGLE_OAUTH_CLIENT_SECRET=config.website.google_oauth_client_secret,
+        # Sessions are made permanent on sign-in, and each request re-issues
+        # the cookie, so this is how long one lasts unused.
+        PERMANENT_SESSION_LIFETIME=SESSION_LIFETIME,
     )
 
     app.acoustid_script = script  # type: ignore
@@ -47,10 +49,7 @@ def make_application(config_filename=None, tests=False):
 
     app.wsgi_app = apply_proxy_fix(app.wsgi_app, config)  # type: ignore
 
-    # Pickle dates from python-openid, which kept objects in the session.
-    # Switching to JSON would invalidate every existing session cookie.
-    app.session_interface = SecureCookieSessionInterface()
-    app.session_interface.serializer = pickle  # type: ignore
+    app.session_interface = SessionInterface()
 
     @app.context_processor
     def inject_common_values():

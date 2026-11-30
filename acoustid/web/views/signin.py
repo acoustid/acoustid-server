@@ -89,6 +89,7 @@ def sign_in(used: UsedSignin) -> Response:
     # the CSRF token included, carries over.
     session.clear()
     session["id"] = account_id
+    session.permanent = True
     count_login("email", created)
     if used.return_url and is_our_url(used.return_url):
         return redirect(used.return_url, code=303)

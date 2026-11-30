@@ -193,6 +193,7 @@ def login_user_and_redirect(user_id, method, new_account, return_url=None):
     """Sign in with Google or MusicBrainz. Email sign-ins set the session in
     signin.sign_in and are counted there."""
     session["id"] = user_id
+    session.permanent = True
     count_login(method, new_account)
     if not return_url:
         return_url = request.values.get("return_url")

@@ -36,6 +36,7 @@ from acoustid.data.email import (
 from acoustid.scripts.user_keys import run_cleanup_user_keys
 from tests import make_web_application
 from tests.test_mail import find_messages, get_message
+from tests.test_web_session import assert_expires_in_session_lifetime
 
 EXISTING_ACCOUNT_ID = 2
 
@@ -203,6 +204,16 @@ def test_new_account_by_code(app: Flask, client: FlaskClient) -> None:
     # Kept, marked used, for the per-address limits.
     [request] = signin_rows(app)
     assert request.used is not None
+
+
+def test_sign_in_lasts_the_session_lifetime(client: FlaskClient) -> None:
+    email = unique_address()
+    request_signin(client, email)
+    _, code = read_mail(email)
+    enter_code(client, code)
+
+    assert signed_in_as(client) is not None
+    assert_expires_in_session_lifetime(client)
 
 
 def test_existing_account_by_code(app: Flask, client: FlaskClient) -> None:
@@ -562,7 +573,7 @@ def test_signing_in_starts_a_new_session(app: Flask, client: FlaskClient) -> Non
     _, code = read_mail(email)
     enter_code(client, code)
     with client.session_transaction() as flask_session:
-        assert set(flask_session.keys()) == {"id"}
+        assert set(flask_session.keys()) == {"id", "_permanent"}
         assert before not in flask_session.values()
 
 
