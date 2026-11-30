@@ -1,21 +1,21 @@
 # Fingerprint barcode colors
 
-The recording and track pages can draw fingerprint thumbnails as color
-barcodes (the Bits/Colors switch). Their job is to make an AcoustID linked
-to the wrong recording stand out, while copies of the same audio
-(remasters, other encodes, cut or shifted files) look alike.
+The recording and track pages show fingerprints as color barcodes. Their
+job is to make an AcoustID linked to the wrong recording stand out, while
+copies of the same audio (remasters, other encodes, cut or shifted files)
+look alike.
 
 Each band summarizes about 10 seconds of audio: the 16 Gray-decoded filter
 levels, averaged. Three fixed directions turn the summary into a color.
 They are the directions in which songs differ most, relative to how much
 copies of the same audio from different AcoustIDs differ. The swatch at the
-start of each barcode is the color of the whole song. It is averaged over
-the audio all matching thumbnails on the page share, so a cut or shifted
-copy gets the same swatch.
+start of each barcode is the color of the whole song: the mean of all the
+windows of that fingerprint, so it does not depend on the page.
 
-The code is in `acoustid/web/static/fp.js` (colors, swatches) and
-`site.js` (the switch). The constants between the `BEGIN/END
-BARCODE_BASIS` markers in `fp.js` come from `fit.py`.
+The code is in `acoustid/web/barcode.py`, which draws the barcodes as SVG
+on the server, and `site.js` (ordering rows by color). The constants
+between the `BEGIN/END BARCODE_BASIS` markers in `barcode.py` come from
+`fit.py`.
 
 ## Refitting
 
@@ -31,17 +31,17 @@ BARCODE_BASIS` markers in `fp.js` come from `fit.py`.
    fingerprint of each, as the recording page shows them). Only the first
    948 frames are kept, the part the thumbnails show.
 
-2. Fit, check the report, and write the constants into `fp.js`. Only numpy
+2. Fit, check the report, and write the constants into `barcode.py`. Only numpy
    is needed:
 
    ```sh
    uv run --with numpy scripts/barcode/fit.py barcode-data \
-       --current acoustid/web/static/fp.js
+       --current acoustid/web/barcode.py
    uv run --with numpy scripts/barcode/fit.py barcode-data \
-       --write acoustid/web/static/fp.js
+       --write acoustid/web/barcode.py
    ```
 
-   `--current` also scores the constants that are in `fp.js` now, so the
+   `--current` also scores the constants that are in `barcode.py` now, so the
    two can be compared on the same held-out recordings. `--window` and
    `--step` (in frames, 8 per second) change the band length.
 
@@ -80,10 +80,12 @@ Disabled links looked farther from the top AcoustID than enabled ones only
 58.9% of the time, probably because many are disabled for reasons the
 audio can't show, such as the same audio linked to a duplicate recording.
 
-## Keeping Python and JavaScript in sync
+## Keeping fit.py and barcode.py in sync
 
-`fit.py` has Python copies of the color code (`rank_color`,
-`page_swatches`, `find_offset`, ...) to score the constants. When the
-drawing code in `fp.js` changes, change those too. A quick check is to
-compute colors for the same fingerprints with both; they should match to
-the last digit.
+`fit.py` has numpy copies of the color code (`windows`, `rank_color`, ...)
+to score the constants. When the color code in `barcode.py` changes,
+change those too. A quick check is to compute band colors for the same
+fingerprints with both; they should match exactly.
+
+Changing the drawing changes the images, which browsers cache for a year:
+bump `BARCODE_VERSION` in `barcode.py`, which is part of their URLs.

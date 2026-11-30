@@ -17,6 +17,17 @@ from acoustid.data.track import (
 from acoustid.models import Account, Meta, TrackMBID, TrackMBIDChange, TrackMeta
 from acoustid.utils import is_uuid
 from acoustid.web import db
+from acoustid.web.barcode import (
+    BARCODE_FRAMES,
+    BARCODE_VERSION,
+)
+from acoustid.web.barcode import HEIGHT as BARCODE_HEIGHT
+from acoustid.web.barcode import WIDTH as BARCODE_WIDTH
+from acoustid.web.barcode import (
+    BarcodePoint,
+    barcode_svg,
+    barcode_swatch,
+)
 from acoustid.web.grouping import MetaRow, group_metadata
 from acoustid.web.utils import require_moderator, require_user
 from acoustid.web.views.user import account_csrf_token
@@ -25,12 +36,12 @@ logger = logging.getLogger(__name__)
 
 metadata_page = Blueprint("metadata", __name__)
 
-# Fingerprint drawings put the raw fingerprints into the page, so only the
-# most submitted fingerprints (on the recording page, AcoustIDs) get one. The
-# similarity grid compares every pair, so it is left out for tracks with many
-# fingerprints. The drawings only show the first two minutes.
+# Fingerprint barcodes are images the browser loads as they scroll into view,
+# but the page computes each one's swatch, so only the most submitted
+# fingerprints (on the recording page, AcoustIDs) get one. The similarity
+# grid compares every pair, so it is left out for tracks with many
+# fingerprints.
 MAX_FINGERPRINT_THUMBNAILS = 50
-THUMBNAIL_FRAMES = 948
 MAX_SIMILARITY_MATRIX = 12
 
 # The inline history on a track or recording page is a summary: the last few
@@ -91,15 +102,16 @@ def track(track_id_or_gid: str) -> str:
     )
     fingerprints = fingerprint_db.execute(query).fetchall()
 
-    fingerprint_data: dict[int, list[int]] = {}
+    # The swatch of each drawn fingerprint, None if it is too short for one.
+    swatches: dict[int, BarcodePoint | None] = {}
     thumbnail_ids = [fp.id for fp in fingerprints[:MAX_FINGERPRINT_THUMBNAILS]]
     if thumbnail_ids:
         query = sql.select(
             schema.fingerprint.c.id,
-            schema.fingerprint.c.fingerprint[1:THUMBNAIL_FRAMES].label("fingerprint"),
+            schema.fingerprint.c.fingerprint[1:BARCODE_FRAMES].label("fingerprint"),
         ).where(schema.fingerprint.c.id.in_(thumbnail_ids))
         for row in fingerprint_db.execute(query):
-            fingerprint_data[row.id] = row.fingerprint
+            swatches[row.id] = barcode_swatch(row.fingerprint or [])
 
     similarity: dict[int, dict[int, float]] = {}
     if 2 <= len(fingerprints) <= MAX_SIMILARITY_MATRIX:
@@ -196,12 +208,12 @@ def track(track_id_or_gid: str) -> str:
         num_disabled=num_disabled,
         num_enabled=num_enabled,
         main_recording=main_recording,
-        fingerprint_data=fingerprint_data,
+        swatches=swatches,
         similarity=similarity,
         metadata_mode=metadata_mode,
         metadata_rows=metadata_rows,
         metadata_groups=metadata_groups,
-        thumbnail_frames=THUMBNAIL_FRAMES,
+        barcode=barcode_template_values(),
         max_thumbnails=MAX_FINGERPRINT_THUMBNAILS,
     )
 
@@ -236,6 +248,34 @@ def find_track_fingerprints(
         query = sql.select(*columns).order_by(schema.fingerprint.c.length)
     query = query.where(schema.fingerprint.c.track_id == track_id).limit(limit)
     return [dict(row._mapping) for row in fingerprint_db.execute(query)]
+
+
+def barcode_template_values() -> dict[str, Any]:
+    return {
+        "version": BARCODE_VERSION,
+        "width": BARCODE_WIDTH,
+        "height": BARCODE_HEIGHT,
+    }
+
+
+@metadata_page.route("/fingerprint/<int:fingerprint_id>/barcode.svg")
+def fingerprint_barcode(fingerprint_id: int) -> Response:
+    """The barcode of the first two minutes of a fingerprint.
+
+    A fingerprint never changes, so the image is cached for a year; pages
+    link it with the drawing's version in the URL, which a change to the
+    drawing bumps. It does not touch the session, so it carries no
+    Vary: Cookie and can be cached by anything in between.
+    """
+    query = sql.select(
+        schema.fingerprint.c.fingerprint[1:BARCODE_FRAMES].label("fingerprint")
+    ).where(schema.fingerprint.c.id == fingerprint_id)
+    row = db.get_fingerprint_db().execute(query).one_or_none()
+    if row is None:
+        abort(404, description="There is no fingerprint #%d." % (fingerprint_id,))
+    response = Response(barcode_svg(row.fingerprint or []), mimetype="image/svg+xml")
+    response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return response
 
 
 @metadata_page.route("/fingerprint/<int:fingerprint_id>")
@@ -471,9 +511,7 @@ def mbid(mbid: str) -> str:
             sql.select(
                 schema.fingerprint.c.track_id,
                 schema.fingerprint.c.id,
-                schema.fingerprint.c.fingerprint[1:THUMBNAIL_FRAMES].label(
-                    "fingerprint"
-                ),
+                schema.fingerprint.c.fingerprint[1:BARCODE_FRAMES].label("fingerprint"),
             )
             .where(
                 schema.fingerprint.c.track_id.in_(
@@ -487,7 +525,10 @@ def mbid(mbid: str) -> str:
             )
         )
         for row in fingerprint_db.execute(query):
-            representative[row.track_id] = dict(row._mapping)
+            representative[row.track_id] = {
+                "id": row.id,
+                "swatch": barcode_swatch(row.fingerprint or []),
+            }
 
     similarity: dict[int, dict[int, float]] = {}
     if 2 <= len(representative) <= MAX_SIMILARITY_MATRIX:
@@ -551,7 +592,7 @@ def mbid(mbid: str) -> str:
         show_disabled=show_disabled,
         representative=representative,
         similarity=similarity,
-        thumbnail_frames=THUMBNAIL_FRAMES,
+        barcode=barcode_template_values(),
         max_thumbnails=MAX_FINGERPRINT_THUMBNAILS,
     )
 
