@@ -2,7 +2,7 @@
 # Distributed under the MIT license, see the LICENSE file for details.
 
 import logging
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import sql
 
@@ -24,22 +24,45 @@ def lookup_application_id_by_apikey(
     return conn.execute(query).scalar()
 
 
-def lookup_application_requires_user_key(conn: AppDB, application_id: int) -> bool:
-    """Whether lookups with this application's key must carry a user key.
+class ApplicationPolicy(NamedTuple):
+    """What the API enforces for an application, read once and cached."""
+
+    # Whether lookups with its key must carry a user key.
+    requires_user_key: bool = True
+    # Its budget in requests per second. None means the default.
+    rate_limit: float | None = None
+    # Whether it is exempt from the per-IP limit, for an application that
+    # relays its users' traffic through its own servers.
+    ip_rate_limit_exempt: bool = False
+
+
+def lookup_application_policy(conn: AppDB, application_id: int) -> ApplicationPolicy:
+    """The policy for this application, keyed on its id.
 
     Keyed on the id rather than the API key so it can be cached separately
-    from check_app_api_key, which is being changed elsewhere. Applications are
-    few and the result is cached per id, so this is about one extra query per
-    application per minute rather than one per request.
+    from check_app_api_key. Applications are few and the result is cached per
+    id, so this is about one query per application per minute, not one per
+    request.
 
-    Unknown ids answer True: an application that cannot be read should not
-    thereby become exempt.
+    An unknown id gets the defaults: an application that cannot be read must
+    not thereby become exempt from anything.
     """
-    query = sql.select(schema.application.c.requires_user_key).where(
-        schema.application.c.id == application_id
+    table = schema.application
+    query = sql.select(
+        table.c.requires_user_key,
+        table.c.rate_limit,
+        table.c.ip_rate_limit_exempt,
+    ).where(table.c.id == application_id)
+    row = conn.execute(query).one_or_none()
+    if row is None:
+        return ApplicationPolicy()
+    return ApplicationPolicy(
+        requires_user_key=(
+            True if row.requires_user_key is None else bool(row.requires_user_key)
+        ),
+        rate_limit=row.rate_limit,
+        ip_rate_limit_exempt=bool(row.ip_rate_limit_exempt),
     )
-    value = conn.execute(query).scalar()
-    return True if value is None else bool(value)
 
 
 def lookup_application_id(
@@ -108,15 +131,29 @@ def update_application(conn: AppDB, id: int, data: dict[str, Any]) -> int:
 
 
 def update_application_status(
-    conn: AppDB, id: int, active: bool, requires_user_key: bool | None = None
+    conn: AppDB,
+    id: int,
+    active: bool,
+    requires_user_key: bool | None = None,
+    rate_limit: float | None = None,
+    ip_rate_limit_exempt: bool | None = None,
+    reset_rate_limit: bool = False,
 ) -> int:
     data: dict[str, Any] = {"active": active}
-    # Left alone when not given, rather than defaulted. The caller that drives
-    # this is acoustid.biz's hourly key sync, which has always sent only
-    # `active`; defaulting here would have every one of those runs silently
-    # reset the flag on every application it touches.
+    # Each left alone when not given, rather than defaulted. The caller that
+    # drives this is acoustid.biz's hourly key sync, which has always sent
+    # only `active`; defaulting here would have every one of those runs
+    # silently reset these on every application it touches.
     if requires_user_key is not None:
         data["requires_user_key"] = requires_user_key
+    # None already means "leave it alone", so going back to the default
+    # budget needs saying separately.
+    if reset_rate_limit:
+        data["rate_limit"] = None
+    elif rate_limit is not None:
+        data["rate_limit"] = rate_limit
+    if ip_rate_limit_exempt is not None:
+        data["ip_rate_limit_exempt"] = ip_rate_limit_exempt
     update_stmt = schema.application.update().where(schema.application.c.id == id)
     update_stmt = update_stmt.values(data)
     conn.execute(update_stmt)
