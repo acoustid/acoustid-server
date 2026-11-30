@@ -54,7 +54,7 @@ def google_login(
     monkeypatch.setattr(
         OAuth2Service,
         "get_raw_access_token",
-        lambda self, *args, **kwargs: SimpleNamespace(content=content),
+        lambda self, *args, **kwargs: SimpleNamespace(content=content, status_code=200),
     )
     if client is None:
         client = app.test_client()

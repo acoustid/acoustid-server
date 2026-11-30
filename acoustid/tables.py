@@ -22,7 +22,7 @@ from sqlalchemy import (
     Text,
     sql,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB, REAL, UUID
 from sqlalchemy.engine import Connection
 from sqlalchemy.types import UserDefinedType
 
@@ -223,7 +223,53 @@ application = Table(
     Column("account_id", Integer, ForeignKey("account.id"), nullable=False),
     Column("email", String),
     Column("website", String),
+    # The application's budget in requests per second. NULL is the default,
+    # search_config.default_app_rate_limit or the code's.
+    Column("rate_limit", REAL, CheckConstraint("rate_limit > 0")),
+    # Exempt from the per-IP limit, for an application that relays its users'
+    # traffic through its own servers, where one address is the whole
+    # application. A budget alone does not exempt it: a key shared by many
+    # installs would let one of them spend the whole budget from one address.
+    Column(
+        "ip_rate_limit_exempt",
+        Boolean,
+        default=False,
+        server_default=sql.false(),
+        nullable=False,
+    ),
     Index("application_idx_apikey", "apikey", unique=True),
+    info={"bind_key": "app"},
+)
+
+# Tunables read by the API, one typed row. A NULL column means the code's
+# default. Each process re-reads the row every few seconds.
+search_config = Table(
+    "search_config",
+    metadata,
+    Column(
+        "id",
+        Integer,
+        CheckConstraint("id = 1"),
+        primary_key=True,
+        server_default=sql.text("1"),
+    ),
+    Column("global_rate_limit", REAL, CheckConstraint("global_rate_limit > 0")),
+    Column(
+        "default_app_rate_limit",
+        REAL,
+        CheckConstraint("default_app_rate_limit > 0"),
+    ),
+    Column(
+        "default_ip_rate_limit",
+        REAL,
+        CheckConstraint("default_ip_rate_limit > 0"),
+    ),
+    Column(
+        "updated",
+        DateTime(timezone=True),
+        server_default=sql.func.current_timestamp(),
+        nullable=False,
+    ),
     info={"bind_key": "app"},
 )
 

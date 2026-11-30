@@ -39,8 +39,13 @@ from acoustid.mail import MailError, send_mail
 from acoustid.web import db
 from acoustid.web.utils import count_mail, is_our_url
 from acoustid.web.views.user import (
+    EXPIRED_LINK,
+    REFUSED,
+    WRONG_CODE,
     account_csrf_token,
     check_account_csrf_token,
+    count_login,
+    count_login_failure,
     render_login_page,
 )
 
@@ -76,7 +81,7 @@ def secret() -> str:
 
 
 def sign_in(used: UsedSignin) -> Response:
-    account_id = find_or_create_email_account(
+    account_id, created = find_or_create_email_account(
         db.get_app_db(), used.email, request.remote_addr
     )
     db.session.commit()
@@ -85,6 +90,7 @@ def sign_in(used: UsedSignin) -> Response:
     session.clear()
     session["id"] = account_id
     session.permanent = True
+    count_login("email", created)
     if used.return_url and is_our_url(used.return_url):
         return redirect(used.return_url, code=303)
     return redirect(url_for("user.api_key"), code=303)
@@ -211,6 +217,7 @@ def signin_code_post() -> Any:
             db.get_app_db(), secret(), ids, request.form.get("code", "")
         )
     except TooManyWrongCodes:
+        count_login_failure("email", REFUSED)
         email = get_email_signin_address(db.get_app_db(), ids[-1])
         if email is None:
             return expired_request()
@@ -225,7 +232,9 @@ def signin_code_post() -> Any:
     db.session.commit()
     email = get_email_signin_address(db.get_app_db(), ids[-1])
     if email is None:
+        count_login_failure("email", EXPIRED_LINK)
         return expired_request()
+    count_login_failure("email", WRONG_CODE)
     return code_page(email, "That code is not right. Check the email and try again.")
 
 
@@ -254,6 +263,7 @@ def signin_link_post() -> Any:
     check_account_csrf_token()
     used = consume_email_signin_by_token(db.get_app_db(), request.form.get("token", ""))
     if used is None:
+        count_login_failure("email", EXPIRED_LINK)
         return private_page(
             render_template(
                 "signin_link.html",

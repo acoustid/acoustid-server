@@ -12,12 +12,29 @@ into your application.
  * **No commercial usage** — This service is provided for free for non-commercial
    use only. If you would like to use the service in a commercial application,
    please sign up [here](https://acoustid.biz/).
- * **Rate limiting** — Do not make more than 3 requests per second.
+ * **Rate limiting** — Do not make more than 3 requests per second per user,
+   and slow down when asked to. See [Rate Limiting](#rate_limiting).
  * **Don't do anything illegal** — Don't use this service in connection with
    any illegal products or services.
  * **Let us know** — If you are deploying an application that you expect
    to generate significant traffic to this service, please
    <a href="mailto:info@acoustid.org">let us know</a> in advance.
+
+<span id="rate_limiting"></span>
+### Rate Limiting
+
+Please keep to about 3 requests per second for each user of your application.
+
+Lookups tend to come in bursts, so at busy times we also limit traffic across
+the whole service to keep it from being overloaded. Your application can be
+slowed down even while it stays within 3 requests per second.
+
+A request refused by a rate limit gets the HTTP status 429, with error code 14,
+<code>too_many_requests</code>. When that happens, wait before trying again,
+and wait longer if the next request is refused too. Retrying straight away
+only adds to the load that caused the refusal.
+
+The service is shared by everyone who uses it, so please be kind to it.
 
 ### Overview
 

@@ -27,7 +27,7 @@ from acoustid.api.v2 import (
     SubmitHandler,
     SubmitHandlerParams,
     app_api_key_cache,
-    app_user_key_policy_cache,
+    application_policy_cache,
     credential_values,
 )
 from acoustid.api.v2.internal import (
@@ -750,7 +750,7 @@ def test_user_create_anonymous_is_not_allowed_for_most_applications(
     ctx: ScriptContext,
 ) -> None:
     """An application that has to send user keys gets them from its users."""
-    app_user_key_policy_cache.clear()
+    application_policy_cache.clear()
     count = sql.select(sql.func.count()).select_from(tables.account)
     before = ctx.db.get_app_db().execute(count).scalar()
     resp = create_anonymous(ctx)
@@ -766,13 +766,13 @@ def test_user_create_anonumous_handler(ctx: ScriptContext) -> None:
     exempt = app.update().where(app.c.apikey == "app1key")
     ctx.db.get_app_db().execute(exempt.values(requires_user_key=False))
     ctx.db.session.commit()
-    app_user_key_policy_cache.clear()
+    application_policy_cache.clear()
     try:
         resp = create_anonymous(ctx)
     finally:
         ctx.db.get_app_db().execute(exempt.values(requires_user_key=True))
         ctx.db.session.commit()
-        app_user_key_policy_cache.clear()
+        application_policy_cache.clear()
     assert "application/json; charset=UTF-8" == resp.content_type
     assert "200 OK" == resp.status
     data = json.loads(resp.data)
@@ -1142,7 +1142,7 @@ def test_lookup_skips_the_user_key_for_an_exempt_application(ctx):
         .where(schema.application.c.apikey == "app1key")
         .values(requires_user_key=False)
     )
-    app_user_key_policy_cache.clear()
+    application_policy_cache.clear()
 
     params = LookupHandlerParams(ctx.config)
     with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
@@ -1160,7 +1160,7 @@ def test_an_exempt_application_still_cannot_send_a_bad_user_key(ctx):
         .where(schema.application.c.apikey == "app1key")
         .values(requires_user_key=False)
     )
-    app_user_key_policy_cache.clear()
+    application_policy_cache.clear()
 
     params = LookupHandlerParams(ctx.config)
     with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
@@ -1176,7 +1176,7 @@ def test_an_exempt_application_still_cannot_send_a_bad_user_key(ctx):
 def test_applications_require_a_user_key_unless_told_otherwise(ctx):
     # type: (ScriptContext) -> None
     """The default is the policy, so a new application needs no configuring."""
-    app_user_key_policy_cache.clear()
+    application_policy_cache.clear()
     params = LookupHandlerParams(ctx.config)
     with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
         with pytest.raises(errors.MissingParameterError) as caught:

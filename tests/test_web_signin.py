@@ -476,11 +476,12 @@ def test_account_created_concurrently(app: Flask) -> None:
             return None if len(calls) == 1 else real_find(conn, email)
 
         with mock.patch("acoustid.data.email.find_account_by_email", find):
-            account_id = find_or_create_email_account(conn, email, "127.0.0.1")
+            account_id, created = find_or_create_email_account(conn, email, "127.0.0.1")
         ctx.db.session.commit()
         conn = ctx.db.get_app_db()
         after = conn.execute(sql.select(sql.func.max(schema.account.c.id))).scalar()
     assert account_id == EXISTING_ACCOUNT_ID
+    assert created is False
     assert after == before
 
 

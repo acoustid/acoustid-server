@@ -72,7 +72,10 @@ threads=1
 import_acoustid=http://data.acoustid.org/replication/acoustid-update-{seq}.xml.bz2
 
 [rate_limiter]
-#application.123=4
+# Requests per second across all clients, used when the search_config table
+# has no global_rate_limit. Per-application limits are application.rate_limit
+# and application.ip_rate_limit_exempt in the database.
+#global=100
 
 [mail]
 #host=smtp.example.com
