@@ -592,22 +592,17 @@ class ClusterConfig(BaseConfig):
 
 
 class RateLimiterConfig(BaseConfig):
-    def __init__(self):
+    def __init__(self) -> None:
+        # Used only when search_config.global_rate_limit is NULL.
+        # Per-application and per-IP limits live in the database
+        # (application.rate_limit, search_config).
         self.global_rate_limit: float = DEFAULT_GLOBAL_RATE_LIMIT
-        self.ips = {}
-        self.applications = {}
 
-    def read_section(self, parser, section):
-        # type: (RawConfigParser, str) -> None
-        for name in parser.options(section):
-            if name == "global":
-                self.global_rate_limit = parser.getfloat(section, name)
-            if name.startswith("ip."):
-                self.ips[name.split(".", 1)[1]] = parser.getfloat(section, name)
-            elif name.startswith("application."):
-                self.applications[int(name.split(".", 1)[1])] = parser.getfloat(
-                    section, name
-                )
+    def read_section(self, parser: RawConfigParser, section: str) -> None:
+        # Other names, including the application.* and ip.* overrides this
+        # section used to have, are ignored.
+        if parser.has_option(section, "global"):
+            self.global_rate_limit = parser.getfloat(section, "global")
 
     def read_env(self, prefix):
         pass  # XXX

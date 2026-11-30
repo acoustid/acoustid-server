@@ -3,6 +3,7 @@
 
 import datetime
 import logging
+import math
 
 from acoustid.api import errors
 from acoustid.api.v2 import APIHandler, APIHandlerParams, check_app_api_key
@@ -211,6 +212,16 @@ class CreateApplicationHandler(APIHandler):
         return {"id": application_id, "api_key": application_api_key}
 
 
+def parse_rate_limit(value: str) -> float:
+    try:
+        rate_limit = float(value)
+    except ValueError:
+        raise errors.InvalidParameterError("rate_limit", "is not a number")
+    if not math.isfinite(rate_limit) or rate_limit <= 0:
+        raise errors.InvalidParameterError("rate_limit", "must be greater than 0")
+    return rate_limit
+
+
 class UpdateApplicationStatusHandlerParams(APIHandlerParams):
     def parse(self, values, db):
         super(UpdateApplicationStatusHandlerParams, self).parse(values, db)
@@ -229,6 +240,21 @@ class UpdateApplicationStatusHandlerParams(APIHandlerParams):
         # Same sharp edge as on create: "false", "0" and "no" all evaluate to
         # True. Send "" for false.
         self.requires_user_key = values.get("requires_user_key", type=bool)
+        # Exempt from the per-IP rate limit, for an application that relays
+        # its users' traffic through its own servers. Absent is unchanged,
+        # and the same bool convention: "1" is true, "" is false, and
+        # "false" is TRUE.
+        self.ip_rate_limit_exempt = values.get("ip_rate_limit_exempt", type=bool)
+        # The application's budget in requests per second, a positive
+        # number. Absent is unchanged; an empty value resets it to the
+        # default. Anything else is refused rather than guessed at.
+        self.rate_limit: float | None = None
+        self.reset_rate_limit = False
+        rate_limit = values.get("rate_limit")
+        if rate_limit == "":
+            self.reset_rate_limit = True
+        elif rate_limit is not None:
+            self.rate_limit = parse_rate_limit(rate_limit)
 
 
 class UpdateApplicationStatusHandler(APIHandler):
@@ -241,9 +267,18 @@ class UpdateApplicationStatusHandler(APIHandler):
             params.application_id,
             params.active,
             requires_user_key=params.requires_user_key,
+            rate_limit=params.rate_limit,
+            ip_rate_limit_exempt=params.ip_rate_limit_exempt,
+            reset_rate_limit=params.reset_rate_limit,
         )
         self.ctx.db.session.commit()
         response = {"id": params.application_id, "active": params.active}
         if params.requires_user_key is not None:
             response["requires_user_key"] = params.requires_user_key
+        if params.reset_rate_limit:
+            response["rate_limit"] = None
+        elif params.rate_limit is not None:
+            response["rate_limit"] = params.rate_limit
+        if params.ip_rate_limit_exempt is not None:
+            response["ip_rate_limit_exempt"] = params.ip_rate_limit_exempt
         return response

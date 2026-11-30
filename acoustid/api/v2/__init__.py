@@ -45,8 +45,9 @@ from acoustid.data.account import (
     user_key_works_with,
 )
 from acoustid.data.application import (
+    ApplicationPolicy,
     lookup_application_id_by_apikey,
-    lookup_application_requires_user_key,
+    lookup_application_policy,
 )
 from acoustid.data.fingerprint import (
     FingerprintMatch,
@@ -55,6 +56,7 @@ from acoustid.data.fingerprint import (
 )
 from acoustid.data.meta import fix_meta, lookup_meta
 from acoustid.data.musicbrainz import lookup_metadata
+from acoustid.data.search_config import SearchConfig, SearchConfigCache
 from acoustid.data.stats import (
     flush_stats_counters,
     update_lookup_counter,
@@ -124,29 +126,41 @@ unknown_user_api_key_cache: cachetools.Cache = cachetools.TTLCache(
     maxsize=1000, ttl=5.0
 )
 # Keyed on application id, of which there are few.
-app_user_key_policy_cache = cachetools.TTLCache(
+application_policy_cache = cachetools.TTLCache(
     maxsize=10000, ttl=60.0
 )  # type: cachetools.Cache
 
 
-def app_requires_user_key_cache_key(config, db, application_id):
+def application_policy_cache_key(config, db, application_id):
+    # The id alone. `config` and `db` are the same for every call in a
+    # process, and `db` is not hashable. Anything that could change the
+    # answer for one id must be added here, or the cache hides it.
     return application_id
 
 
-@cachetools.cached(app_user_key_policy_cache, key=app_requires_user_key_cache_key)
-def app_requires_user_key(config, db, application_id):
-    # type: (Config, DatabaseContext, int | None) -> bool
-    """Whether this application's lookups must carry a user key.
+@cachetools.cached(application_policy_cache, key=application_policy_cache_key)
+def application_policy(config, db, application_id):
+    # type: (Config, DatabaseContext, int | None) -> ApplicationPolicy
+    """What the API enforces for this application: the user-key requirement
+    and its rate limits.
 
-    Separate from check_app_api_key rather than folded into it: that function
-    is being changed in another branch, and applications are few enough that a
-    second cached lookup costs about one query per application per minute.
+    Separate from check_app_api_key, which is keyed on the API key; this is
+    keyed on the id, and costs about one query per application per minute.
     """
     if application_id is None:
-        return True
-    return lookup_application_requires_user_key(
-        db.get_app_db(read_only=True), application_id
-    )
+        return ApplicationPolicy()
+    return lookup_application_policy(db.get_app_db(read_only=True), application_id)
+
+
+# Shared by every handler in the process.
+search_config_cache = SearchConfigCache()
+
+
+def get_search_config(db: DatabaseContext) -> SearchConfig:
+    """The search_config row, from a connection of its own: a failed read
+    must not leave the request's own transaction aborted."""
+    engine = db.engines.get("app:ro") or db.engines["app"]
+    return search_config_cache.get(engine.connect)
 
 
 def check_app_api_key_cache_key(config, db, application_apikey):
@@ -285,9 +299,9 @@ class APIHandlerParams(object):
         if not self.application_id:
             logger.warning("Invalid API key %s", application_apikey)
             raise errors.InvalidAPIKeyError()
-        self.application_requires_user_key = app_requires_user_key(
+        self.application_requires_user_key = application_policy(
             self.config, db, self.application_id
-        )
+        ).requires_user_key
         self.application_version = values.get("clientversion")
 
     def _parse_user(
@@ -407,34 +421,35 @@ class APIHandler(Handler):
             given.encode("utf-8", "replace"), secret.encode("utf-8", "replace")
         )
 
-    def _rate_limit(self, user_ip, application_id):
-        # type: (str, Optional[int]) -> None
+    def _rate_limit(self, user_ip: str, application_id: int | None) -> None:
+        tunables = get_search_config(self.ctx.db)
+        policy = application_policy(self.ctx.config, self.ctx.db, application_id)
 
-        check_ip_rate_limit = True
         if application_id is not None:
-            application_rate_limit = self.ctx.config.rate_limiter.applications.get(
-                application_id
+            application_rate_limit = (
+                policy.rate_limit
+                or tunables.default_app_rate_limit
+                or DEFAULT_APPLICATION_RATE_LIMIT
             )
-            if application_rate_limit is not None:
-                check_ip_rate_limit = False
-            else:
-                application_rate_limit = DEFAULT_APPLICATION_RATE_LIMIT
             if self.rate_limiter.limit(
                 "app", str(application_id), application_rate_limit
             ):
                 self._count_rate_limited("app", application_id)
                 raise errors.TooManyRequests(application_rate_limit)
 
-        global_rate_limit = self.ctx.config.rate_limiter.global_rate_limit
-        if global_rate_limit is not None:
-            if self.rate_limiter.limit("global", "", global_rate_limit):
-                self._count_rate_limited("global", application_id)
-                raise errors.TooManyRequests(global_rate_limit)
+        global_rate_limit = (
+            tunables.global_rate_limit or self.ctx.config.rate_limiter.global_rate_limit
+        )
+        if self.rate_limiter.limit("global", "", global_rate_limit):
+            self._count_rate_limited("global", application_id)
+            raise errors.TooManyRequests(global_rate_limit)
 
-        if check_ip_rate_limit:
-            ip_rate_limit = self.ctx.config.rate_limiter.ips.get(
-                user_ip, MAX_REQUESTS_PER_SECOND
-            )
+        # A budget of its own does not exempt an application from this: a key
+        # shared by many installs would let one of them spend it all from a
+        # single address. Only applications that relay their users' traffic
+        # through their own servers are exempt.
+        if not policy.ip_rate_limit_exempt:
+            ip_rate_limit = tunables.default_ip_rate_limit or MAX_REQUESTS_PER_SECOND
             if self.rate_limiter.limit("ip", user_ip, ip_rate_limit):
                 self._count_rate_limited("ip", application_id)
                 raise errors.TooManyRequests(ip_rate_limit)
