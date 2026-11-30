@@ -48,9 +48,9 @@ def test_application_rejection_is_counted() -> None:
     handler, statsd = make_handler("app")
 
     with pytest.raises(errors.TooManyRequests):
-        handler._rate_limit("1.2.3.4", 3494)
+        handler._rate_limit("1.2.3.4", 9201)
 
-    assert statsd.counters == ["api.rate_limit_exceeded_total,bucket=app,app=3494"]
+    assert statsd.counters == ["api.rate_limit_exceeded_total,bucket=app,app=9201"]
 
 
 def test_ip_rejection_is_not_tagged_with_the_address() -> None:
@@ -59,9 +59,9 @@ def test_ip_rejection_is_not_tagged_with_the_address() -> None:
     handler, statsd = make_handler("ip")
 
     with pytest.raises(errors.TooManyRequests):
-        handler._rate_limit("1.2.3.4", 3494)
+        handler._rate_limit("1.2.3.4", 9201)
 
-    assert statsd.counters == ["api.rate_limit_exceeded_total,bucket=ip,app=3494"]
+    assert statsd.counters == ["api.rate_limit_exceeded_total,bucket=ip,app=9201"]
     assert not any("1.2.3.4" in c for c in statsd.counters)
 
 
@@ -69,9 +69,9 @@ def test_global_rejection_is_counted() -> None:
     handler, statsd = make_handler("global")
 
     with pytest.raises(errors.TooManyRequests):
-        handler._rate_limit("1.2.3.4", 3494)
+        handler._rate_limit("1.2.3.4", 9201)
 
-    assert statsd.counters == ["api.rate_limit_exceeded_total,bucket=global,app=3494"]
+    assert statsd.counters == ["api.rate_limit_exceeded_total,bucket=global,app=9201"]
 
 
 @pytest.mark.parametrize("bucket", ["global", "ip"])
@@ -90,7 +90,7 @@ def test_rejection_without_an_application_is_still_tagged(bucket: str) -> None:
 def test_nothing_is_counted_when_the_request_is_allowed() -> None:
     handler, statsd = make_handler("nothing")
 
-    handler._rate_limit("1.2.3.4", 3494)
+    handler._rate_limit("1.2.3.4", 9201)
 
     assert statsd.counters == []
 
@@ -104,6 +104,6 @@ def test_rejection_is_not_logged_above_debug(caplog: pytest.LogCaptureFixture) -
 
     limiter = RateLimiter(redis, "rl")
     with caplog.at_level(logging.INFO, logger="acoustid.ratelimiter"):
-        assert limiter.limit("app", "3494", 1.0) is True
+        assert limiter.limit("app", "9201", 1.0) is True
 
     assert caplog.records == []
