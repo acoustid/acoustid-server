@@ -1,13 +1,14 @@
 """lookup stats tables
 
 Revision ID: d0dc7670508f
-Revises:
+Revises: eb96f6c46723
 Create Date: 2026-12-01 12:00:00.000000
 
-The lookup statistics, moved here from the app database. No foreign keys,
-since application and account are not in this database, and no id columns:
-every primary key starts with the date, so the tables can be partitioned by
-it. stats_user_agents is renamed to stats_ua_lookups.
+The lookup statistics, in the stats database, moved there from the app
+database. No foreign keys, since application and account are not in that
+database, and no id columns: every primary key starts with the date, so the
+tables can be partitioned by it. stats_user_agents is renamed to
+stats_ua_lookups.
 
 Plain PostgreSQL. How production partitions, compresses and expires these
 tables is set up outside of this repository.
@@ -17,12 +18,20 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "d0dc7670508f"
-down_revision = None
+down_revision = "eb96f6c46723"
 branch_labels = None
 depends_on = None
 
 
-def upgrade():
+def upgrade(engine_name):
+    globals()["upgrade_%s" % engine_name]()
+
+
+def downgrade(engine_name):
+    globals()["downgrade_%s" % engine_name]()
+
+
+def upgrade_stats():
     op.execute(
         """
         CREATE TABLE stats_lookups (
@@ -79,7 +88,7 @@ def upgrade():
     )
 
 
-def downgrade():
+def downgrade_stats():
     op.execute("DROP TABLE stats_ua_lookups")
     op.execute("DROP TABLE stats_track_lookups")
     op.execute("DROP TABLE stats_user_lookups")

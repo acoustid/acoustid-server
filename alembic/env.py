@@ -22,6 +22,25 @@ acoustid_config.read_env()
 use_two_phase_commit = acoustid_config.databases.use_two_phase_commit
 
 
+def add_missing_engine_functions():
+    """Give every revision a no-op upgrade_x/downgrade_x for each database.
+
+    A revision dispatches to the function for the database being migrated,
+    and the ones written before a database was added have none for it.
+    """
+    engine_names = [
+        name.strip() for name in config.get_main_option("databases").split(",")
+    ]
+    for script in context.script.walk_revisions():
+        for name in engine_names:
+            for prefix in ("upgrade_", "downgrade_"):
+                if not hasattr(script.module, prefix + name):
+                    setattr(script.module, prefix + name, lambda: None)
+
+
+add_missing_engine_functions()
+
+
 def include_object(db_name):
     def inner(obj, name, obj_type, reflected, compare_to):
         if obj_type == "table":
@@ -53,8 +72,7 @@ def run_migrations_offline():
 
     """
     for name, db_config in acoustid_config.databases.databases.items():
-        # The stats database has a revision chain of its own, alembic/stats.
-        if name.endswith(':ro') or name in ('musicbrainz', 'stats'):
+        if name.endswith(':ro') or name == 'musicbrainz':
             continue
         logger.info("Migrating database %s" % name)
 
@@ -77,8 +95,7 @@ def run_migrations_online():
 
     """
     for name, db_config in acoustid_config.databases.databases.items():
-        # The stats database has a revision chain of its own, alembic/stats.
-        if name.endswith(':ro') or name in ('musicbrainz', 'stats'):
+        if name.endswith(':ro') or name == 'musicbrainz':
             continue
         logger.info("Migrating database %s" % name)
 

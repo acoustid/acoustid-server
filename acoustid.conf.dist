@@ -29,7 +29,7 @@ password=acoustid
 host=127.0.0.1
 port=5432
 
-; lookup statistics, migrated separately: alembic -n stats upgrade head
+; lookup statistics
 [database:stats]
 name=acoustid_stats
 user=acoustid

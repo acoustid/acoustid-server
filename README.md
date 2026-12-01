@@ -30,10 +30,9 @@ Prepare the configuration file:
     cp acoustid.conf.dist acoustid.conf
     vim acoustid.conf
 
-Initialize the local databases:
+Initialize the local database:
 
     uv run alembic upgrade head
-    uv run alembic -n stats upgrade head
 
 Run the applications:
 
@@ -135,19 +134,13 @@ not rewritten.
 Database migrations
 -------------------
 
-The app, fingerprint and ingest databases share one revision chain, in
-`alembic/versions`. The stats database, with the lookup statistics, has its
-own, in `alembic/stats/versions`, selected with `-n stats`.
-
 Upgrading the database schema online:
 
     alembic upgrade head
-    alembic -n stats upgrade head
 
 Upgrading the database schema offline:
 
     alembic upgrade <previous-rev>:head --sql
-    alembic -n stats upgrade <previous-rev>:head --sql
 
 Generating a new database schema change:
 

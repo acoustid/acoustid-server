@@ -1,10 +1,10 @@
 """drop the lookup stats tables from the app database
 
 Revision ID: ced04302a0f4
-Revises: eb96f6c46723
+Revises: d0dc7670508f
 Create Date: 2026-12-01 12:00:00.000000
 
-The lookup statistics are in the stats database now (alembic/stats). This is
+The lookup statistics are in the stats database now (d0dc7670508f). This is
 applied separately from the release that switches to it, once the copied
 rows are verified. The downgrade recreates the tables empty.
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "ced04302a0f4"
-down_revision = "eb96f6c46723"
+down_revision = "d0dc7670508f"
 branch_labels = None
 depends_on = None
 
@@ -105,19 +105,3 @@ def downgrade_app():
             ON stats_user_agents (date, application_id, user_agent, ip)
         """
     )
-
-
-def upgrade_ingest():
-    pass
-
-
-def downgrade_ingest():
-    pass
-
-
-def upgrade_fingerprint():
-    pass
-
-
-def downgrade_fingerprint():
-    pass

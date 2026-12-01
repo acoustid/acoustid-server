@@ -109,15 +109,12 @@ jobs:
       # acoustid_fingerprint / acoustid_ingest / acoustid_stats databases that
       # create_db.sql already makes and that the tests never touch -- separate
       # databases, which is what alembic's multi-database setup expects and
-      # what the single acoustid_test database could not provide. The stats
-      # database has a revision chain of its own.
+      # what the single acoustid_test database could not provide.
       #
       # No config file: acoustid.conf is gitignored, RawConfigParser ignores a
       # path that is not there, and everything comes from the environment.
       - name: Test database migrations
-        run: |
-          uv run alembic -c alembic.ini upgrade head
-          uv run alembic -c alembic.ini -n stats upgrade head
+        run: uv run alembic -c alembic.ini upgrade head
         env:
           PYTHONPATH: ${{ github.workspace }}
           ACOUSTID_DATABASE_APP_NAME: acoustid_app
