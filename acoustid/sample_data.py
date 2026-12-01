@@ -1,7 +1,31 @@
 import datetime
 import random
 
-from .models import Account, Application, StatsLookups
+from . import tables
+from .models import Account, Application
+
+
+def sample_lookup_stats(
+    rnd: random.Random,
+    application_id: int,
+    start: datetime.datetime,
+    max_hits: int,
+    max_nohits: int,
+) -> list[dict]:
+    rows = []
+    dt = start
+    while dt < datetime.datetime.now():
+        rows.append(
+            {
+                "date": dt.date(),
+                "hour": dt.hour,
+                "application_id": application_id,
+                "count_nohits": rnd.randint(0, max_nohits),
+                "count_hits": rnd.randint(0, max_hits),
+            }
+        )
+        dt += datetime.timedelta(hours=1)
+    return rows
 
 
 def create_sample_data(session):
@@ -18,36 +42,20 @@ def create_sample_data(session):
         account=account_1234, name="Test App", version="1.0", apikey="617f98b2d7cc"
     )
     session.add(application_1234)
-
-    unflushed = 0
-    dt = datetime.datetime(2014, 1, 2)
-    while dt < datetime.datetime.now():
-        obj = StatsLookups(date=dt.date(), hour=dt.hour, application=application_1234)
-        obj.count_nohits = rnd.randint(0, 1000)
-        obj.count_hits = rnd.randint(0, 10000)
-        session.add(obj)
-        dt += datetime.timedelta(hours=1)
-        unflushed += 1
-        if unflushed > 100:
-            session.flush()
-            unflushed = 0
-
     application_1235 = Application(
         account=account_1235, name="Test App 2", version="0.2", apikey="c24d2e31d8db"
     )
     session.add(application_1235)
+    session.flush()
 
-    unflushed = 0
-    dt = datetime.datetime(2015, 2, 3)
-    while dt < datetime.datetime.now():
-        obj = StatsLookups(date=dt.date(), hour=dt.hour, application=application_1235)
-        obj.count_nohits = rnd.randint(0, 200)
-        obj.count_hits = rnd.randint(0, 1000)
-        session.add(obj)
-        dt += datetime.timedelta(hours=1)
-        unflushed += 1
-        if unflushed > 100:
-            session.flush()
-            unflushed = 0
+    # stats_lookups is in the stats database, which the session's binds
+    # route it to.
+    rows = sample_lookup_stats(
+        rnd, application_1234.id, datetime.datetime(2014, 1, 2), 10000, 1000
+    )
+    rows += sample_lookup_stats(
+        rnd, application_1235.id, datetime.datetime(2015, 2, 3), 1000, 200
+    )
+    session.execute(tables.stats_lookups.insert(), rows)
 
     session.commit()

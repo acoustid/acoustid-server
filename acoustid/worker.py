@@ -18,13 +18,11 @@ from acoustid.scripts.update_lookup_stats import (
 )
 from acoustid.scripts.update_stats import run_update_stats
 from acoustid.scripts.update_track_lookup_stats import (
-    run_cleanup_track_lookup_stats,
     run_update_track_lookup_stats,
 )
-from acoustid.scripts.update_user_agent_stats import (
-    run_cleanup_user_agent_stats,
-    run_update_all_user_agent_stats,
-    run_update_user_agent_stats,
+from acoustid.scripts.update_ua_lookup_stats import (
+    run_update_all_ua_lookup_stats,
+    run_update_ua_lookup_stats,
 )
 from acoustid.scripts.user_keys import run_cleanup_user_keys
 from acoustid.tasks import dequeue_task
@@ -39,14 +37,12 @@ TASKS: Dict[str, TaskFunc] = {
     "update_stats": run_update_stats,
     "update_lookup_stats": run_update_lookup_stats,
     "update_all_lookup_stats": run_update_all_lookup_stats,
-    "update_user_agent_stats": run_update_user_agent_stats,
-    "update_all_user_agent_stats": run_update_all_user_agent_stats,
+    "update_ua_lookup_stats": run_update_ua_lookup_stats,
+    "update_all_ua_lookup_stats": run_update_all_ua_lookup_stats,
     "merge_missing_mbid": run_merge_missing_mbid,
     "manage_fpindex_changelog": run_manage_fpindex_changelog,
     "cleanup_user_keys": run_cleanup_user_keys,
-    "cleanup_user_agent_stats": run_cleanup_user_agent_stats,
     "update_track_lookup_stats": run_update_track_lookup_stats,
-    "cleanup_track_lookup_stats": run_cleanup_track_lookup_stats,
 }
 
 

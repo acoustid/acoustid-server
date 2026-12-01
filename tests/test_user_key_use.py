@@ -35,7 +35,6 @@ from acoustid.data.stats import (
 from acoustid.db import AppDB
 from acoustid.script import ScriptContext
 from acoustid.scripts.update_lookup_stats import run_update_lookup_stats
-from acoustid.scripts.user_keys import run_cleanup_user_keys
 from tests import with_database, with_script_context
 from tests.test_api_v2 import TEST_1_FP, TEST_1_LENGTH, lookup_values
 
@@ -94,7 +93,7 @@ def app_stats(ctx: ScriptContext) -> tuple[int, int]:
         sql.func.coalesce(sql.func.sum(table.c.count_hits), 0),
         sql.func.coalesce(sql.func.sum(table.c.count_nohits), 0),
     ).where(table.c.date == TODAY)
-    row = ctx.db.get_app_db().execute(query).one()
+    row = ctx.db.get_stats_db().execute(query).one()
     return int(row[0]), int(row[1])
 
 
@@ -114,12 +113,12 @@ def user_stats(ctx: ScriptContext) -> list[tuple[Any, ...]]:
         table.c.count_hits,
         table.c.count_nohits,
     ).order_by(table.c.account_id)
-    return [tuple(row) for row in ctx.db.get_app_db().execute(query)]
+    return [tuple(row) for row in ctx.db.get_stats_db().execute(query)]
 
 
 def cleanup_db(ctx: ScriptContext) -> None:
-    ctx.db.get_app_db().execute(schema.stats_user_lookups.delete())
-    ctx.db.get_app_db().execute(schema.stats_lookups.delete())
+    ctx.db.get_stats_db().execute(schema.stats_user_lookups.delete())
+    ctx.db.get_stats_db().execute(schema.stats_lookups.delete())
     ctx.db.get_app_db().execute(schema.account_application_key.delete())
     ctx.db.session.commit()
 
@@ -260,13 +259,18 @@ def test_flush_writes_app_and_user_stats_and_last_used(ctx: ScriptContext) -> No
     update_lookup_counter(ctx.redis, 1, False, 2, linked.key_id)
     update_lookup_counter(ctx.redis, 1, True, 1, None)
     update_lookup_counter(ctx.redis, 1, False)
-    # A counter for an account deleted since is dropped, not fatal.
-    update_lookup_counter(ctx.redis, 1, True, 999999, None)
+    # The stats database does not know which accounts exist, so one that is
+    # not in the app database is counted like any other.
+    update_lookup_counter(ctx.redis, 1, True, 9201, None)
     try:
         flush(ctx)
         hits, nohits = app_stats(ctx)
         assert (hits, nohits) == (5, 2)
-        assert user_stats(ctx) == [(TODAY, 1, 1, 1, 0), (TODAY, 2, 1, 3, 1)]
+        assert user_stats(ctx) == [
+            (TODAY, 1, 1, 1, 0),
+            (TODAY, 2, 1, 3, 1),
+            (TODAY, 9201, 1, 1, 0),
+        ]
         assert last_used(ctx.db.get_app_db(), linked.key_id) == TODAY
         assert last_used(ctx.db.get_app_db(), other.key_id) is None
 
@@ -274,7 +278,11 @@ def test_flush_writes_app_and_user_stats_and_last_used(ctx: ScriptContext) -> No
         assert counters(ctx) == {}
         flush(ctx)
         assert app_stats(ctx) == (5, 2)
-        assert user_stats(ctx) == [(TODAY, 1, 1, 1, 0), (TODAY, 2, 1, 3, 1)]
+        assert user_stats(ctx) == [
+            (TODAY, 1, 1, 1, 0),
+            (TODAY, 2, 1, 3, 1),
+            (TODAY, 9201, 1, 1, 0),
+        ]
         assert counters(ctx) == {}
     finally:
         cleanup_db(ctx)
@@ -301,26 +309,6 @@ def test_flush_discards_invalid_counters(ctx: ScriptContext) -> None:
     assert tests.script is not None
     run_update_lookup_stats(tests.script, 0)
     assert ctx.redis.hget(LIVE_KEY, "garbage") is None
-
-
-@with_script_context
-def test_cleanup_deletes_old_user_stats(ctx: ScriptContext) -> None:
-    table = schema.stats_user_lookups
-    old = TODAY - const.USER_LOOKUP_STATS_RETENTION - datetime.timedelta(days=1)
-    ctx.db.get_app_db().execute(
-        table.insert(),
-        [
-            {"date": old, "account_id": 1, "application_id": 1, "count_hits": 1},
-            {"date": TODAY, "account_id": 1, "application_id": 1, "count_hits": 1},
-        ],
-    )
-    ctx.db.session.commit()
-    try:
-        assert tests.script is not None
-        run_cleanup_user_keys(tests.script)
-        assert [row[0] for row in user_stats(ctx)] == [TODAY]
-    finally:
-        cleanup_db(ctx)
 
 
 @with_script_context

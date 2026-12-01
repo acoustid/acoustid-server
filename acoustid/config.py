@@ -74,7 +74,7 @@ class BaseConfig(object):
 class DatabasesConfig(BaseConfig):
     def __init__(self):
         # type: () -> None
-        self.database_names = ["app", "fingerprint", "ingest", "musicbrainz"]
+        self.database_names = ["app", "fingerprint", "ingest", "musicbrainz", "stats"]
         self.databases = {}  # type: Dict[str, DatabaseConfig]
         for name in self.database_names:
             self.databases[name] = DatabaseConfig()

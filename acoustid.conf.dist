@@ -29,6 +29,14 @@ password=acoustid
 host=127.0.0.1
 port=5432
 
+; lookup statistics
+[database:stats]
+name=acoustid_stats
+user=acoustid
+password=acoustid
+host=127.0.0.1
+port=5432
+
 [cluster]
 role=master
 base_master_url=https://api.acoustid.org/

@@ -53,7 +53,8 @@ def application(application_id: int) -> str:
         abort(404)
     if user.id != application.account_id and not user.is_admin:
         abort(404)
-    monthly_stats = conn.execute(
+    stats_conn = db.get_stats_db()
+    monthly_stats = stats_conn.execute(
         sql.text(
             """
         SELECT
@@ -67,7 +68,7 @@ def application(application_id: int) -> str:
         ),
         {"application_id": application_id},
     ).fetchall()
-    lookups = find_application_lookup_stats(conn, application_id)
+    lookups = find_application_lookup_stats(stats_conn, application_id)
     return render_template(
         "application.html",
         title=title,

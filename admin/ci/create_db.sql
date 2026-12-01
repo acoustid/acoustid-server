@@ -2,6 +2,7 @@ CREATE DATABASE "acoustid_app";
 CREATE DATABASE "acoustid_fingerprint";
 CREATE DATABASE "acoustid_ingest";
 CREATE DATABASE "musicbrainz";
+CREATE DATABASE "acoustid_stats";
 
 CREATE DATABASE "acoustid_test";
 

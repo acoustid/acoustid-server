@@ -11,14 +11,12 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 import tests
-from acoustid import const
 from acoustid import tables as schema
 from acoustid.api.v2 import LookupHandler
 from acoustid.cron import create_schedule
 from acoustid.data.stats import (
     STATS_COUNTER_TTL,
     TRACK_LOOKUP_STATS_PARTITIONS,
-    delete_old_track_lookup_stats,
     stats_draining_key,
     track_lookup_stats_key,
     update_track_lookup_counter,
@@ -27,7 +25,6 @@ from acoustid.script import ScriptContext
 from acoustid.scripts import update_track_lookup_stats as script_module
 from acoustid.scripts.update_track_lookup_stats import (
     drain_track_lookup_stats,
-    run_cleanup_track_lookup_stats,
     run_update_track_lookup_stats,
 )
 from acoustid.worker import TASKS
@@ -53,7 +50,7 @@ def clear_redis(ctx: ScriptContext) -> None:
 
 def stored_counts(ctx: ScriptContext) -> dict[tuple[datetime.date, int], int]:
     table = schema.stats_track_lookups
-    rows = ctx.db.get_app_db().execute(sql.select(table))
+    rows = ctx.db.get_stats_db().execute(sql.select(table))
     return {(r.date, r.track_id): r.lookups for r in rows}
 
 
@@ -66,7 +63,7 @@ def clean():
     stats.track_lookups, stats.user_agents = saved
     with tests.script.context() as ctx:
         clear_redis(ctx)
-        ctx.db.get_app_db().execute(schema.stats_track_lookups.delete())
+        ctx.db.get_stats_db().execute(schema.stats_track_lookups.delete())
         ctx.db.session.commit()
 
 
@@ -93,7 +90,7 @@ def test_counter_without_redis_is_a_no_op() -> None:
 @with_script_context
 def test_drain_adds_to_existing_rows(ctx: ScriptContext) -> None:
     clear_redis(ctx)
-    ctx.db.get_app_db().execute(
+    ctx.db.get_stats_db().execute(
         schema.stats_track_lookups.insert(),
         [{"date": TODAY, "track_id": 1, "lookups": 10}],
     )
@@ -308,54 +305,10 @@ def assert_no_track_counters(ctx: ScriptContext) -> None:
         assert not ctx.redis.exists(track_lookup_stats_key(partition))
 
 
-@with_script_context
-def test_cleanup_deletes_rows_past_retention(ctx: ScriptContext) -> None:
-    cutoff = TODAY - const.STATS_TRACK_LOOKUPS_RETENTION
-    ctx.db.get_app_db().execute(
-        schema.stats_track_lookups.insert(),
-        [
-            {"date": cutoff - 10 * DAY, "track_id": 1, "lookups": 1},
-            {"date": cutoff - 10 * DAY, "track_id": 2, "lookups": 1},
-            {"date": cutoff - DAY, "track_id": 1, "lookups": 1},
-            {"date": cutoff, "track_id": 1, "lookups": 1},
-            {"date": TODAY, "track_id": 1, "lookups": 1},
-        ],
-    )
-    ctx.db.session.commit()
-
-    assert tests.script is not None
-    run_cleanup_track_lookup_stats(tests.script)
-
-    assert sorted(d for d, _ in stored_counts(ctx)) == [cutoff, TODAY]
-    # Nothing left to delete is not an error.
-    run_cleanup_track_lookup_stats(tests.script)
-
-
-@with_script_context
-def test_cleanup_deletes_a_day_in_batches(ctx: ScriptContext) -> None:
-    cutoff = TODAY - const.STATS_TRACK_LOOKUPS_RETENTION
-    old = cutoff - DAY
-    ctx.db.get_app_db().execute(
-        schema.stats_track_lookups.insert(),
-        [{"date": old, "track_id": i, "lookups": 1} for i in range(1, 8)]
-        + [{"date": cutoff, "track_id": 1, "lookups": 1}],
-    )
-    ctx.db.session.commit()
-
-    with mock.patch.object(
-        ctx.db.session, "commit", wraps=ctx.db.session.commit
-    ) as commit:
-        assert delete_old_track_lookup_stats(ctx.db, batch_size=3) == 7
-    # Batches of 3, 3 and 1, then the empty one that ends the day.
-    assert commit.call_count == 4
-    assert stored_counts(ctx) == {(cutoff, 1): 1}
-
-
 def test_tasks_are_registered_and_scheduled() -> None:
     assert TASKS["update_track_lookup_stats"] is run_update_track_lookup_stats
-    assert TASKS["cleanup_track_lookup_stats"] is run_cleanup_track_lookup_stats
     assert tests.script is not None
     jobs = {job.job_func.__name__: job for job in create_schedule(tests.script).jobs}
     assert jobs["update_track_lookup_stats"].interval == 5
     assert jobs["update_track_lookup_stats"].unit == "minutes"
-    assert "cleanup_track_lookup_stats" in jobs
+    assert "cleanup_track_lookup_stats" not in jobs

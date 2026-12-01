@@ -14,6 +14,7 @@ AppDB = NewType("AppDB", Connection)
 FingerprintDB = NewType("FingerprintDB", Connection)
 IngestDB = NewType("IngestDB", Connection)
 MusicBrainzDB = NewType("MusicBrainzDB", Connection)
+StatsDB = NewType("StatsDB", Connection)
 
 
 def pg_try_advisory_xact_lock(db: Connection, name: str, params: str | int) -> bool:
@@ -99,6 +100,9 @@ class DatabaseContext(object):
     def get_musicbrainz_db(self, read_only=True):
         # type: (bool) -> MusicBrainzDB
         return MusicBrainzDB(self.connection("musicbrainz", read_only))
+
+    def get_stats_db(self, read_only: bool = False) -> StatsDB:
+        return StatsDB(self.connection("stats", read_only))
 
     def close(self):
         # type: () -> None

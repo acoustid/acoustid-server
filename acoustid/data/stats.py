@@ -9,12 +9,11 @@ from typing import Any, NamedTuple, Union
 
 from redis import Redis
 from redis.client import Pipeline
-from sqlalchemy import Date, sql
+from sqlalchemy import sql
 from sqlalchemy.dialects.postgresql import insert
 
-from acoustid import const
 from acoustid import tables as schema
-from acoustid.db import AppDB, DatabaseContext
+from acoustid.db import AppDB, StatsDB
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +37,7 @@ def lookup_stats_key(partition: int) -> str:
     return f"lookups:{{{partition:02x}}}"
 
 
-def user_agent_stats_key(partition: int) -> str:
+def ua_lookup_stats_key(partition: int) -> str:
     """The hash a partition's user agent counters go to. See lookup_stats_key."""
     return f"ua:{{{partition:02x}}}"
 
@@ -87,7 +86,7 @@ def find_daily_stats(conn: AppDB, names: Iterable[str]) -> list[dict[str, Any]]:
     return stats[1:]
 
 
-def find_lookup_stats(conn: AppDB) -> list[dict[str, Any]]:
+def find_lookup_stats(conn: StatsDB) -> list[dict[str, Any]]:
     query = (
         sql.select(
             schema.stats_lookups.c.date,
@@ -191,7 +190,7 @@ def update_lookup_counter(
         logger.warning("Can't update lookup stats for %s" % key, exc_info=True)
 
 
-def pack_user_agent_stats_key(application_id: int, user_agent: str, ip: str) -> str:
+def pack_ua_lookup_stats_key(application_id: int, user_agent: str, ip: str) -> str:
     parts = [
         datetime.datetime.now().strftime("%Y-%m-%d"),
         str(application_id),
@@ -201,7 +200,7 @@ def pack_user_agent_stats_key(application_id: int, user_agent: str, ip: str) -> 
     return ":".join(parts)
 
 
-def unpack_user_agent_stats_key(key: Union[str, bytes]) -> tuple[str, int, str, str]:
+def unpack_ua_lookup_stats_key(key: Union[str, bytes]) -> tuple[str, int, str, str]:
     if isinstance(key, bytes):
         key = key.decode("utf8")
     parts = key.split(":")
@@ -213,26 +212,28 @@ def unpack_user_agent_stats_key(key: Union[str, bytes]) -> tuple[str, int, str, 
             urllib.parse.unquote(user_agent),
             urllib.parse.unquote(ip),
         )
-    raise ValueError("invalid lookup user agent stats key")
+    raise ValueError("invalid user agent lookup stats key")
 
 
-def update_user_agent_counter(
+def update_ua_lookup_counter(
     redis: Any, application_id: int, user_agent: str, ip: str
 ) -> None:
     if redis is None:
         return
-    key = pack_user_agent_stats_key(application_id, user_agent, ip)
-    root_key = user_agent_stats_key(hash(key) % NUM_PARTITIONS)
+    key = pack_ua_lookup_stats_key(application_id, user_agent, ip)
+    root_key = ua_lookup_stats_key(hash(key) % NUM_PARTITIONS)
     try:
         redis.hincrby(root_key, key, 1)
         redis.expire(root_key, STATS_COUNTER_TTL)
     except Exception:
         # As above -- a dropped counter, not a failed request.
-        logger.warning("Can't update user agent stats for %s" % key, exc_info=True)
+        logger.warning(
+            "Can't update user agent lookup stats for %s" % key, exc_info=True
+        )
 
 
 def update_lookup_stats(
-    db: AppDB, application_id: int, date: str, hour: str, type: str, count: int
+    db: StatsDB, application_id: int, date: str, hour: str, type: str, count: int
 ) -> None:
     if type == "hit":
         column = schema.stats_lookups.c.count_hits
@@ -262,28 +263,38 @@ def update_lookup_stats(
     db.execute(upsert_stmt)
 
 
-def update_user_agent_stats(
-    db: AppDB, application_id: int, date: str, user_agent: str, ip: str, count: int
+# user_agent and ip are in the primary key, and a btree index entry has to fit
+# in about a third of a page (2704 bytes). In characters, so even at four
+# bytes each the two stay well under it. A client can send a User-Agent of
+# several kilobytes, and one that does not fit would fail the whole drain.
+UA_LOOKUP_STATS_MAX_USER_AGENT = 500
+UA_LOOKUP_STATS_MAX_IP = 100
+
+
+def update_ua_lookup_stats(
+    db: StatsDB, application_id: int, date: str, user_agent: str, ip: str, count: int
 ) -> None:
-    insert_stmt = insert(schema.stats_user_agents).values(
+    user_agent = user_agent[:UA_LOOKUP_STATS_MAX_USER_AGENT]
+    ip = ip[:UA_LOOKUP_STATS_MAX_IP]
+    insert_stmt = insert(schema.stats_ua_lookups).values(
         {
-            schema.stats_user_agents.c.application_id: application_id,
-            schema.stats_user_agents.c.date: date,
-            schema.stats_user_agents.c.user_agent: user_agent,
-            schema.stats_user_agents.c.ip: ip,
-            schema.stats_user_agents.c.count: count,
+            schema.stats_ua_lookups.c.application_id: application_id,
+            schema.stats_ua_lookups.c.date: date,
+            schema.stats_ua_lookups.c.user_agent: user_agent,
+            schema.stats_ua_lookups.c.ip: ip,
+            schema.stats_ua_lookups.c.count: count,
         }
     )
 
     upsert_stmt = insert_stmt.on_conflict_do_update(
         index_elements=[
-            schema.stats_user_agents.c.application_id,
-            schema.stats_user_agents.c.date,
-            schema.stats_user_agents.c.user_agent,
-            schema.stats_user_agents.c.ip,
+            schema.stats_ua_lookups.c.application_id,
+            schema.stats_ua_lookups.c.date,
+            schema.stats_ua_lookups.c.user_agent,
+            schema.stats_ua_lookups.c.ip,
         ],
         set_={
-            schema.stats_user_agents.c.count.name: schema.stats_user_agents.c.count
+            schema.stats_ua_lookups.c.count.name: schema.stats_ua_lookups.c.count
             + count,
         },
     )
@@ -292,7 +303,7 @@ def update_user_agent_stats(
 
 
 def find_application_lookup_stats_multi(
-    conn: AppDB,
+    conn: StatsDB,
     application_ids: Iterable[int],
     from_date: datetime.date | None = None,
     to_date: datetime.date | None = None,
@@ -328,34 +339,29 @@ def find_application_lookup_stats_multi(
 
 
 def find_application_lookup_stats(
-    conn: AppDB, application_id: int
+    conn: StatsDB, application_id: int
 ) -> list[dict[str, Any]]:
     return find_application_lookup_stats_multi(conn, (application_id,))
 
 
 def update_user_lookup_stats(
-    db: AppDB,
+    db: StatsDB,
     date: str,
     account_id: int,
     application_id: int,
     hits: int,
     nohits: int,
 ) -> None:
-    """Add to an account's lookup counts for the day. A count for an account
-    deleted since is dropped rather than failing the whole flush."""
+    """Add to an account's lookup counts for the day."""
     table = schema.stats_user_lookups
-    values = sql.select(
-        sql.literal(date).cast(Date),
-        sql.literal(account_id),
-        sql.literal(application_id),
-        sql.literal(hits),
-        sql.literal(nohits),
-    ).where(sql.exists().where(schema.account.c.id == account_id))
     stmt = (
         insert(table)
-        .from_select(
-            ["date", "account_id", "application_id", "count_hits", "count_nohits"],
-            values,
+        .values(
+            date=date,
+            account_id=account_id,
+            application_id=application_id,
+            count_hits=hits,
+            count_nohits=nohits,
         )
         .on_conflict_do_update(
             index_elements=[table.c.date, table.c.account_id, table.c.application_id],
@@ -368,35 +374,11 @@ def update_user_lookup_stats(
     db.execute(stmt)
 
 
-def delete_old_user_agent_stats(db: DatabaseContext) -> int:
-    """Delete user agent stats older than the retention period, one day at
-    a time, committing after each day so no single delete gets large."""
-    table = schema.stats_user_agents
-    cutoff = datetime.date.today() - const.USER_AGENT_STATS_RETENTION
-    total = 0
-    while True:
-        # A commit releases the connection, so get it again for every day.
-        conn = db.get_app_db()
-        oldest = conn.execute(sql.select(sql.func.min(table.c.date))).scalar()
-        if oldest is None or oldest >= cutoff:
-            return total
-        deleted = conn.execute(table.delete().where(table.c.date == oldest))
-        total += deleted.rowcount
-        db.session.commit()
-
-
-def delete_old_user_lookup_stats(db: AppDB) -> int:
-    table = schema.stats_user_lookups
-    cutoff = datetime.date.today() - const.USER_LOOKUP_STATS_RETENTION
-    return db.execute(table.delete().where(table.c.date < cutoff)).rowcount
-
-
 # Per-track lookup counts, partitioned by track id so a drain's upsert touches
 # rows no other partition's does. Not lookups:*, which the per-application
 # counters above already use.
 TRACK_LOOKUP_STATS_PARTITIONS = 256
 TRACK_LOOKUP_STATS_UPSERT_BATCH = 1000
-TRACK_LOOKUP_STATS_DELETE_BATCH = 10000
 
 
 def track_lookup_stats_key(partition: int) -> str:
@@ -438,7 +420,7 @@ def update_track_lookup_counter(redis: Redis | None, track_id: int) -> None:
 
 
 def update_track_lookup_stats(
-    db: AppDB, counts: dict[tuple[datetime.date, int], int]
+    db: StatsDB, counts: dict[tuple[datetime.date, int], int]
 ) -> None:
     """Add the counts to stats_track_lookups.
 
@@ -459,49 +441,3 @@ def update_track_lookup_stats(
             set_={"lookups": table.c.lookups + stmt.excluded.lookups},
         )
         db.execute(stmt)
-
-
-def delete_old_track_lookup_stats(
-    db: DatabaseContext, batch_size: int = TRACK_LOOKUP_STATS_DELETE_BATCH
-) -> int:
-    """Delete per-track lookup counts older than the retention period.
-
-    A day holds a row for every track looked up that day, which can be
-    millions, so each day is deleted in batches of track ids, one commit per
-    batch. Walking the primary key from the last deleted track id means no
-    batch has to skip over the ones deleted before it.
-    """
-    table = schema.stats_track_lookups
-    today = datetime.datetime.now(datetime.timezone.utc).date()
-    cutoff = today - const.STATS_TRACK_LOOKUPS_RETENTION
-    total = 0
-    while True:
-        # A commit releases the connection, so get it again after each one.
-        conn = db.get_app_db()
-        oldest = conn.execute(sql.select(sql.func.min(table.c.date))).scalar()
-        if oldest is None or oldest >= cutoff:
-            return total
-        last_track_id = -1
-        while True:
-            batch = (
-                sql.select(table.c.track_id)
-                .where(table.c.date == oldest, table.c.track_id > last_track_id)
-                .order_by(table.c.track_id)
-                .limit(batch_size)
-                .scalar_subquery()
-            )
-            deleted = (
-                db.get_app_db()
-                .execute(
-                    table.delete()
-                    .where(table.c.date == oldest, table.c.track_id.in_(batch))
-                    .returning(table.c.track_id)
-                )
-                .scalars()
-                .all()
-            )
-            db.session.commit()
-            if not deleted:
-                break
-            total += len(deleted)
-            last_track_id = max(deleted)
