@@ -263,9 +263,19 @@ def update_lookup_stats(
     db.execute(upsert_stmt)
 
 
+# user_agent and ip are in the primary key, and a btree index entry has to fit
+# in about a third of a page (2704 bytes). In characters, so even at four
+# bytes each the two stay well under it. A client can send a User-Agent of
+# several kilobytes, and one that does not fit would fail the whole drain.
+UA_LOOKUP_STATS_MAX_USER_AGENT = 500
+UA_LOOKUP_STATS_MAX_IP = 100
+
+
 def update_ua_lookup_stats(
     db: StatsDB, application_id: int, date: str, user_agent: str, ip: str, count: int
 ) -> None:
+    user_agent = user_agent[:UA_LOOKUP_STATS_MAX_USER_AGENT]
+    ip = ip[:UA_LOOKUP_STATS_MAX_IP]
     insert_stmt = insert(schema.stats_ua_lookups).values(
         {
             schema.stats_ua_lookups.c.application_id: application_id,

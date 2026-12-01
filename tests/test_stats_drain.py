@@ -4,6 +4,7 @@
 import datetime
 from typing import Any, Iterator, cast
 from unittest import mock
+from urllib.parse import quote
 
 import pytest
 from redis import Redis
@@ -13,6 +14,7 @@ import tests
 from acoustid import tables as schema
 from acoustid.data.stats import (
     STATS_COUNTER_TTL,
+    UA_LOOKUP_STATS_MAX_USER_AGENT,
     lookup_stats_key,
     stats_draining_key,
     ua_lookup_stats_key,
@@ -159,3 +161,30 @@ def test_ua_drain_puts_back_on_failure(script: Script) -> None:
 
     assert redis.hget(key, field) == b"6"
     assert not redis.exists(stats_draining_key(key))
+
+
+@with_script
+def test_ua_drain_cuts_an_oversized_user_agent(script: Script) -> None:
+    """A User-Agent too long for the primary key index must not fail the
+    drain, which would put the whole partition back every run."""
+    redis = script.get_redis()
+    key = ua_lookup_stats_key(5)
+    # Incompressible, so far over the btree entry limit as it is.
+    huge = "".join(chr(0x4E00 + (i * 7919) % 20000) for i in range(3000))
+    redis.hset(key, f"{TODAY}:1:{quote(huge)}:127.0.0.1", 2)
+    redis.hset(key, f"{TODAY}:1:test%2F1.0:127.0.0.1", 3)
+
+    run_update_ua_lookup_stats(script, 5)
+
+    with script.context() as ctx:
+        table = schema.stats_ua_lookups
+        rows = ctx.db.get_stats_db().execute(
+            sql.select(table.c.user_agent, table.c.count)
+            .where(table.c.date == TODAY)
+            .order_by(table.c.count)
+        )
+        assert [tuple(r) for r in rows] == [
+            (huge[:UA_LOOKUP_STATS_MAX_USER_AGENT], 2),
+            ("test/1.0", 3),
+        ]
+    assert not redis.exists(key, stats_draining_key(key))

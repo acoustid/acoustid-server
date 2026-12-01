@@ -144,6 +144,11 @@ Upgrading the database schema online:
     alembic upgrade head
     alembic -n stats upgrade head
 
+On an existing installation, revision `ced04302a0f4` drops the lookup stats
+tables from the app database, and nothing copies their rows to the stats
+database. Create the stats schema and copy and verify the rows first, and
+only then upgrade the main chain past `eb96f6c46723`.
+
 Upgrading the database schema offline:
 
     alembic upgrade <previous-rev>:head --sql
