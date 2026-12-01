@@ -24,19 +24,10 @@ from collections.abc import Iterable
 
 from redis import Redis
 from redis.exceptions import ResponseError
-from sqlalchemy.exc import IntegrityError
 
 from acoustid.data.stats import STATS_COUNTER_TTL, stats_draining_key
 
 logger = logging.getLogger(__name__)
-
-# SQLSTATE for foreign_key_violation. A counter keyed on an application that
-# does not exist can never be applied, however often it is retried.
-FOREIGN_KEY_VIOLATION = "23503"
-
-
-def is_unknown_application(error: IntegrityError) -> bool:
-    return getattr(error.orig, "pgcode", None) == FOREIGN_KEY_VIOLATION
 
 
 def take_stats_hash(redis: Redis, key: str) -> dict[bytes, int]:

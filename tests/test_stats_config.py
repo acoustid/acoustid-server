@@ -59,7 +59,7 @@ def test_lookup_counts_user_agents_only_when_enabled(enabled: bool) -> None:
             "fingerprint": TEST_1_FP,
         }
         builder = EnvironBuilder(method="POST", data=values)
-        with mock.patch("acoustid.api.v2.update_user_agent_counter") as counter:
+        with mock.patch("acoustid.api.v2.update_ua_lookup_counter") as counter:
             resp = LookupHandler(ctx).handle(Request(builder.get_environ()))
         assert resp.status == "200 OK"
         assert counter.called is enabled

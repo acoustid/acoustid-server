@@ -392,13 +392,18 @@ stats = Table(
     info={"bind_key": "app"},
 )
 
+# The lookup statistics live in their own database, the "stats" engine. It
+# has no application or account tables, so nothing there has foreign keys.
+# Every primary key starts with the date, so the tables can be partitioned by
+# date (in production they are TimescaleDB hypertables, which is set up
+# outside of this code, along with how long each table is kept).
+
 stats_lookups = Table(
     "stats_lookups",
     metadata,
-    Column("id", Integer, primary_key=True),
-    Column("date", Date, nullable=False),
-    Column("hour", Integer, nullable=False),
-    Column("application_id", Integer, ForeignKey("application.id"), nullable=False),
+    Column("date", Date, primary_key=True),
+    Column("hour", Integer, primary_key=True),
+    Column("application_id", Integer, primary_key=True),
     Column(
         "count_nohits",
         Integer,
@@ -409,26 +414,18 @@ stats_lookups = Table(
     Column(
         "count_hits", Integer, default=0, server_default=sql.literal(0), nullable=False
     ),
-    Index("stats_lookups_idx_date", "date"),
-    # The upsert in update_lookup_stats depends on it.
-    Index(
-        "stats_lookups_idx_date_hour_application_id",
-        "date",
-        "hour",
-        "application_id",
-        unique=True,
-    ),
-    info={"bind_key": "app"},
+    # For an application's own statistics, over its whole history.
+    Index("stats_lookups_idx_application_id_date", "application_id", "date"),
+    info={"bind_key": "stats"},
 )
 
-# Lookups per user and application per day, for spotting outliers. Kept for
-# USER_LOOKUP_STATS_RETENTION, unlike stats_lookups.
+# Lookups per user and application per day, for spotting outliers.
 stats_user_lookups = Table(
     "stats_user_lookups",
     metadata,
     Column("date", Date, primary_key=True),
-    Column("account_id", Integer, ForeignKey("account.id"), primary_key=True),
-    Column("application_id", Integer, ForeignKey("application.id"), primary_key=True),
+    Column("account_id", Integer, primary_key=True),
+    Column("application_id", Integer, primary_key=True),
     Column(
         "count_hits", Integer, default=0, server_default=sql.literal(0), nullable=False
     ),
@@ -439,7 +436,7 @@ stats_user_lookups = Table(
         server_default=sql.literal(0),
         nullable=False,
     ),
-    info={"bind_key": "app"},
+    info={"bind_key": "stats"},
 )
 
 # Lookups per track per UTC day, counting only the top result of each
@@ -452,7 +449,7 @@ stats_track_lookups = Table(
     Column("date", Date, primary_key=True),
     Column("track_id", Integer, primary_key=True),
     Column("lookups", BigInteger, nullable=False),
-    info={"bind_key": "app"},
+    info={"bind_key": "stats"},
 )
 
 # SQLAlchemy 2.0 has no Table option for storage parameters.
@@ -462,26 +459,16 @@ sqlalchemy.event.listen(
     DDL("ALTER TABLE stats_track_lookups SET (fillfactor = 80)"),
 )
 
-stats_user_agents = Table(
-    "stats_user_agents",
+# Lookups per application, user agent and IP address per day.
+stats_ua_lookups = Table(
+    "stats_ua_lookups",
     metadata,
-    Column("id", Integer, primary_key=True),
-    Column("date", Date, nullable=False),
-    Column("application_id", Integer, ForeignKey("application.id"), nullable=False),
-    Column("user_agent", String, nullable=False),
-    Column("ip", String, nullable=False),
+    Column("date", Date, primary_key=True),
+    Column("application_id", Integer, primary_key=True),
+    Column("user_agent", Text, primary_key=True),
+    Column("ip", Text, primary_key=True),
     Column("count", Integer, default=0, server_default=sql.literal(0), nullable=False),
-    Index("stats_user_agents_idx_date", "date"),
-    # The upsert in update_user_agent_stats depends on it.
-    Index(
-        "stats_user_agents_idx_date_application_id_user_agent_ip",
-        "date",
-        "application_id",
-        "user_agent",
-        "ip",
-        unique=True,
-    ),
-    info={"bind_key": "app"},
+    info={"bind_key": "stats"},
 )
 
 stats_top_accounts = Table(

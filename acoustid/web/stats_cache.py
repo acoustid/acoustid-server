@@ -111,7 +111,7 @@ def get_lookup_stats() -> list[dict[str, Any]]:
                 "count_hits": int(row["count_hits"] or 0),
                 "count_nohits": int(row["count_nohits"] or 0),
             }
-            for row in find_lookup_stats(db.get_app_db())
+            for row in find_lookup_stats(db.get_stats_db())
         ]
 
     return cached_json(LOOKUP_STATS_KEY, compute, default=[])

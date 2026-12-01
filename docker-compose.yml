@@ -45,6 +45,7 @@ services:
       - -ecx
       - |
         /opt/acoustid/server/admin/docker/run-alembic.sh upgrade head
+        /opt/acoustid/server/admin/docker/run-alembic.sh -n stats upgrade head
     env_file:
       - ./admin/dev/server.env
     profiles:

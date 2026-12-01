@@ -61,7 +61,7 @@ from acoustid.data.stats import (
     flush_stats_counters,
     update_lookup_counter,
     update_track_lookup_counter,
-    update_user_agent_counter,
+    update_ua_lookup_counter,
 )
 from acoustid.data.submission import insert_submission, lookup_submission_status
 from acoustid.data.track import lookup_mbids, lookup_meta_ids, resolve_track_gid
@@ -1096,7 +1096,7 @@ class LookupHandler(APIHandler):
             statsd = None
 
         if self.ctx.config.stats.user_agents:
-            update_user_agent_counter(
+            update_ua_lookup_counter(
                 counters,
                 params.application_id,
                 str(self.user_agent),

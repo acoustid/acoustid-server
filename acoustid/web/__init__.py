@@ -13,6 +13,7 @@ from acoustid.db import (
     IngestDB,
     MusicBrainzDB,
     Session,
+    StatsDB,
     get_session_args,
 )
 from acoustid.script import Script
@@ -55,6 +56,9 @@ class Database(object):
     def get_musicbrainz_db(self, read_only=True):
         # type: (bool) -> MusicBrainzDB
         return MusicBrainzDB(self.connection("musicbrainz", read_only))
+
+    def get_stats_db(self, read_only: bool = False) -> StatsDB:
+        return StatsDB(self.connection("stats", read_only))
 
     def get_redis(self):
         # type: () -> Redis

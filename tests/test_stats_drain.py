@@ -8,7 +8,6 @@ from unittest import mock
 import pytest
 from redis import Redis
 from sqlalchemy import sql
-from sqlalchemy.exc import IntegrityError
 
 import tests
 from acoustid import tables as schema
@@ -16,27 +15,23 @@ from acoustid.data.stats import (
     STATS_COUNTER_TTL,
     lookup_stats_key,
     stats_draining_key,
-    user_agent_stats_key,
+    ua_lookup_stats_key,
 )
 from acoustid.script import Script
-from acoustid.scripts import update_user_agent_stats as ua_script
+from acoustid.scripts import update_ua_lookup_stats as ua_script
 from acoustid.scripts.stats_drain import restore_stats_counts, take_stats_hash
 from acoustid.scripts.update_lookup_stats import run_update_all_lookup_stats
-from acoustid.scripts.update_user_agent_stats import run_update_user_agent_stats
+from acoustid.scripts.update_ua_lookup_stats import run_update_ua_lookup_stats
 from tests import with_script
 
 TODAY = datetime.date.today().isoformat()
 KEY = lookup_stats_key(7)
 
 
-class UnknownApplication(Exception):
-    pgcode = "23503"
-
-
 def clear_keys() -> None:
     assert tests.script is not None
     redis = tests.script.get_redis()
-    for key in (KEY, user_agent_stats_key(5)):
+    for key in (KEY, ua_lookup_stats_key(5)):
         redis.delete(key, stats_draining_key(key))
 
 
@@ -50,7 +45,7 @@ def clean() -> Iterator[None]:
 
 def test_keys() -> None:
     assert lookup_stats_key(0xA) == "lookups:{0a}"
-    assert user_agent_stats_key(0xA) == "ua:{0a}"
+    assert ua_lookup_stats_key(0xA) == "ua:{0a}"
     assert stats_draining_key("lookups:{0a}") == "lookups:{0a}:draining"
 
 
@@ -130,17 +125,17 @@ def test_old_partition_is_no_longer_enqueued() -> None:
 
 
 @with_script
-def test_user_agent_drain_writes_and_empties_the_hash(script: Script) -> None:
+def test_ua_drain_writes_and_empties_the_hash(script: Script) -> None:
     redis = script.get_redis()
-    key = user_agent_stats_key(5)
+    key = ua_lookup_stats_key(5)
     redis.hset(key, f"{TODAY}:1:test%2F1.0:127.0.0.1", 3)
     redis.hset(key, f"{TODAY}:1:test%2F1.0:127.0.0.2", 4)
 
-    run_update_user_agent_stats(script, 5)
+    run_update_ua_lookup_stats(script, 5)
 
     with script.context() as ctx:
-        table = schema.stats_user_agents
-        rows = ctx.db.get_app_db().execute(
+        table = schema.stats_ua_lookups
+        rows = ctx.db.get_stats_db().execute(
             sql.select(table.c.ip, table.c.count)
             .where(table.c.date == TODAY)
             .order_by(table.c.ip)
@@ -150,38 +145,17 @@ def test_user_agent_drain_writes_and_empties_the_hash(script: Script) -> None:
 
 
 @with_script
-def test_user_agent_drain_discards_unknown_application(script: Script) -> None:
-    applied: list[int] = []
-
-    def fake_update(db: Any, application_id: int, *args: Any) -> None:
-        if application_id == 999:
-            raise IntegrityError("INSERT ...", {}, UnknownApplication())
-        applied.append(application_id)
-
+def test_ua_drain_puts_back_on_failure(script: Script) -> None:
     redis = script.get_redis()
-    key = user_agent_stats_key(5)
-    redis.hset(key, f"{TODAY}:999:x:127.0.0.1", 1)
-    redis.hset(key, f"{TODAY}:1:x:127.0.0.1", 1)
-
-    with mock.patch.object(ua_script, "update_user_agent_stats", fake_update):
-        run_update_user_agent_stats(script, 5)
-
-    assert applied == [1]
-    assert not redis.exists(key, stats_draining_key(key))
-
-
-@with_script
-def test_user_agent_drain_puts_back_on_failure(script: Script) -> None:
-    redis = script.get_redis()
-    key = user_agent_stats_key(5)
+    key = ua_lookup_stats_key(5)
     field = f"{TODAY}:1:x:127.0.0.1"
     redis.hset(key, field, 6)
 
     with mock.patch.object(
-        ua_script, "update_user_agent_stats", side_effect=RuntimeError("db down")
+        ua_script, "update_ua_lookup_stats", side_effect=RuntimeError("db down")
     ):
         with pytest.raises(RuntimeError):
-            run_update_user_agent_stats(script, 5)
+            run_update_ua_lookup_stats(script, 5)
 
     assert redis.hget(key, field) == b"6"
     assert not redis.exists(stats_draining_key(key))

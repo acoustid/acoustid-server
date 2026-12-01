@@ -52,11 +52,3 @@ USER_KEY_LIFETIME_DAYS = 365
 # Link requests nobody approved are kept this long after their code expired,
 # so link_status can still say "declined" or "expired", then deleted.
 ABANDONED_LINK_REQUEST_RETENTION = datetime.timedelta(days=30)
-# Per-user daily lookup counts are kept this long, for spotting outliers.
-USER_LOOKUP_STATS_RETENTION = datetime.timedelta(days=90)
-# Per-IP user agent counts are personal data; the privacy policy promises
-# they are deleted after this long.
-USER_AGENT_STATS_RETENTION = datetime.timedelta(days=90)
-# Per-track daily lookup counts hold no personal data; the limit is there to
-# bound the table's size.
-STATS_TRACK_LOOKUPS_RETENTION = datetime.timedelta(days=30)

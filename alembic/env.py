@@ -53,7 +53,8 @@ def run_migrations_offline():
 
     """
     for name, db_config in acoustid_config.databases.databases.items():
-        if name.endswith(':ro') or name == 'musicbrainz':
+        # The stats database has a revision chain of its own, alembic/stats.
+        if name.endswith(':ro') or name in ('musicbrainz', 'stats'):
             continue
         logger.info("Migrating database %s" % name)
 
@@ -76,7 +77,8 @@ def run_migrations_online():
 
     """
     for name, db_config in acoustid_config.databases.databases.items():
-        if name.endswith(':ro') or name == 'musicbrainz':
+        # The stats database has a revision chain of its own, alembic/stats.
+        if name.endswith(':ro') or name in ('musicbrainz', 'stats'):
             continue
         logger.info("Migrating database %s" % name)
 

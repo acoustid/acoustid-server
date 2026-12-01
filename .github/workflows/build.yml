@@ -106,15 +106,18 @@ jobs:
 
       # The test suite builds its database with metadata.create_all, so nothing
       # else here ever runs a migration. This uses the acoustid_app /
-      # acoustid_fingerprint / acoustid_ingest databases that create_db.sql
-      # already makes and that the tests never touch -- three separate
+      # acoustid_fingerprint / acoustid_ingest / acoustid_stats databases that
+      # create_db.sql already makes and that the tests never touch -- separate
       # databases, which is what alembic's multi-database setup expects and
-      # what the single acoustid_test database could not provide.
+      # what the single acoustid_test database could not provide. The stats
+      # database has a revision chain of its own.
       #
       # No config file: acoustid.conf is gitignored, RawConfigParser ignores a
       # path that is not there, and everything comes from the environment.
       - name: Test database migrations
-        run: uv run alembic -c alembic.ini upgrade head
+        run: |
+          uv run alembic -c alembic.ini upgrade head
+          uv run alembic -c alembic.ini -n stats upgrade head
         env:
           PYTHONPATH: ${{ github.workspace }}
           ACOUSTID_DATABASE_APP_NAME: acoustid_app
@@ -132,6 +135,11 @@ jobs:
           ACOUSTID_DATABASE_INGEST_PORT: ${{ job.services.postgresql.ports['5432'] }}
           ACOUSTID_DATABASE_INGEST_USER: acoustid
           ACOUSTID_DATABASE_INGEST_PASSWORD: acoustid
+          ACOUSTID_DATABASE_STATS_NAME: acoustid_stats
+          ACOUSTID_DATABASE_STATS_HOST: localhost
+          ACOUSTID_DATABASE_STATS_PORT: ${{ job.services.postgresql.ports['5432'] }}
+          ACOUSTID_DATABASE_STATS_USER: acoustid
+          ACOUSTID_DATABASE_STATS_PASSWORD: acoustid
 
       - name: Run tests
         run: ./check.sh --test
@@ -152,6 +160,10 @@ jobs:
           ACOUSTID_TEST_DATABASE_MUSICBRAINZ_PORT: ${{ job.services.postgresql.ports['5432'] }}
           ACOUSTID_TEST_DATABASE_MUSICBRAINZ_RO_HOST: localhost
           ACOUSTID_TEST_DATABASE_MUSICBRAINZ_RO_PORT: ${{ job.services.postgresql.ports['5432'] }}
+          ACOUSTID_TEST_DATABASE_STATS_HOST: localhost
+          ACOUSTID_TEST_DATABASE_STATS_PORT: ${{ job.services.postgresql.ports['5432'] }}
+          ACOUSTID_TEST_DATABASE_STATS_RO_HOST: localhost
+          ACOUSTID_TEST_DATABASE_STATS_RO_PORT: ${{ job.services.postgresql.ports['5432'] }}
           ACOUSTID_TEST_REDIS_HOST: localhost
           ACOUSTID_TEST_REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
           ACOUSTID_TEST_INDEX_HOST: localhost

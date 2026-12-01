@@ -6,9 +6,6 @@ import logging
 import time
 from collections import Counter, defaultdict
 
-from redis import Redis
-from sqlalchemy.exc import IntegrityError
-
 from acoustid.data.account import mark_user_key_used
 from acoustid.data.stats import (
     NUM_PARTITIONS,
@@ -18,12 +15,9 @@ from acoustid.data.stats import (
     update_lookup_stats,
     update_user_lookup_stats,
 )
+from acoustid.db import StatsDB
 from acoustid.script import Script, ScriptContext
-from acoustid.scripts.stats_drain import (
-    is_unknown_application,
-    restore_stats_counts,
-    take_stats_hash,
-)
+from acoustid.scripts.stats_drain import restore_stats_counts, take_stats_hash
 from acoustid.tasks import enqueue_task
 
 logger = logging.getLogger(__name__)
@@ -43,82 +37,75 @@ def run_update_lookup_stats(script: Script, partition: int) -> None:
 
 
 def drain_lookup_stats(ctx: ScriptContext, partition: int) -> None:
-    """Move one partition's counters from redis to the database. See
-    acoustid.scripts.stats_drain for what happens on a failure."""
+    """Move one partition's counters from redis to the stats database. See
+    acoustid.scripts.stats_drain for what happens on a failure.
+
+    The counts go to the stats database in one transaction. The days the
+    linked keys were used go to the app database after that, in a separate
+    transaction: the two databases cannot commit together, and the counts
+    are what must not be lost or doubled. A failure to mark the keys only
+    leaves a key's last_used a day behind until its next lookup.
+    """
     root_key = lookup_stats_key(partition)
     logger.debug("Updating lookup stats (key %s)", root_key)
     redis = ctx.redis
-    groups: dict[int, list[tuple[bytes, int, LookupStatsKey]]] = defaultdict(list)
-    for raw_key, count in take_stats_hash(redis, root_key).items():
+    fields = take_stats_hash(redis, root_key)
+    groups: dict[int, list[tuple[LookupStatsKey, int]]] = defaultdict(list)
+    for raw_key, count in fields.items():
         try:
             key = unpack_lookup_stats_key(raw_key)
         except ValueError:
             logger.warning("Discarding invalid lookup stats key %r", raw_key)
             continue
-        groups[key.application_id].append((raw_key, count, key))
+        groups[key.application_id].append((key, count))
+    if not groups:
+        return
 
-    # One application at a time, each in its own transaction, so a counter
-    # that can never be written only takes its own application's counters
-    # with it. On any other error, the applications not yet committed are put
-    # back, and the error goes on.
-    pending = sorted(groups.items())
-    while pending:
-        application_id, group = pending[0]
+    key_dates: dict[int, str] = {}
+    try:
+        db = ctx.db.get_stats_db()
+        for application_id, group in sorted(groups.items()):
+            write_lookup_stats(db, application_id, group)
+            for key, _ in group:
+                if key.key_id is not None:
+                    key_dates[key.key_id] = max(key.date, key_dates.get(key.key_id, ""))
+        ctx.db.session.commit()
+    except BaseException:
+        ctx.db.session.rollback()
+        restore_stats_counts(redis, root_key, fields.items())
+        raise
+
+    if key_dates:
         try:
-            write_lookup_stats(ctx, application_id, group)
+            app_db = ctx.db.get_app_db()
+            for key_id, date in sorted(key_dates.items()):
+                mark_user_key_used(app_db, key_id, datetime.date.fromisoformat(date))
             ctx.db.session.commit()
-        except IntegrityError as error:
+        except Exception:
             ctx.db.session.rollback()
-            if not is_unknown_application(error):
-                restore_pending(redis, root_key, pending)
-                raise
-            # Left in place it would fail the same way on every run.
             logger.warning(
-                "Discarding lookup stats for unknown application %s",
-                application_id,
+                "Can't mark %d user keys as used", len(key_dates), exc_info=True
             )
-        except BaseException:
-            ctx.db.session.rollback()
-            restore_pending(redis, root_key, pending)
-            raise
-        pending.pop(0)
-
-
-def restore_pending(
-    redis: Redis,
-    root_key: str,
-    pending: list[tuple[int, list[tuple[bytes, int, LookupStatsKey]]]],
-) -> None:
-    restore_stats_counts(
-        redis,
-        root_key,
-        [(raw_key, count) for _, group in pending for raw_key, count, _ in group],
-    )
 
 
 def write_lookup_stats(
-    ctx: ScriptContext,
+    db: StatsDB,
     application_id: int,
-    group: list[tuple[bytes, int, LookupStatsKey]],
+    group: list[tuple[LookupStatsKey, int]],
 ) -> None:
     """Sum one application's counters and write them: per hour to
-    stats_lookups, per account and day to stats_user_lookups, and the day a
-    linked key was used to its last_used.
+    stats_lookups and per account and day to stats_user_lookups.
 
     Summed first because the counters are per user: written one by one, a
     popular application's stats_lookups row would be updated thousands of
     times a minute.
     """
-    db = ctx.db.get_app_db()
     app_counts: Counter[tuple[str, str, str]] = Counter()
     user_counts: Counter[tuple[str, int, str]] = Counter()
-    key_dates: dict[int, str] = {}
-    for _, count, key in group:
+    for key, count in group:
         app_counts[key.date, key.hour, key.type] += count
         if key.account_id is not None:
             user_counts[key.date, key.account_id, key.type] += count
-        if key.key_id is not None:
-            key_dates[key.key_id] = max(key.date, key_dates.get(key.key_id, ""))
 
     # Sorted, so flushes of different partitions running at the same time
     # lock rows in the same order and cannot deadlock.
@@ -133,5 +120,3 @@ def write_lookup_stats(
             hits=user_counts[date, account_id, "hit"],
             nohits=user_counts[date, account_id, "miss"],
         )
-    for key_id, date in sorted(key_dates.items()):
-        mark_user_key_used(db, key_id, datetime.date.fromisoformat(date))

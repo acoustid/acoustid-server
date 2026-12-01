@@ -6,7 +6,6 @@ import logging
 
 from acoustid.data.stats import (
     TRACK_LOOKUP_STATS_PARTITIONS,
-    delete_old_track_lookup_stats,
     track_lookup_stats_key,
     unpack_track_lookup_stats_field,
     update_track_lookup_stats,
@@ -43,7 +42,7 @@ def drain_track_lookup_stats(ctx: ScriptContext, partition: int) -> int:
 
     if counts:
         try:
-            update_track_lookup_stats(ctx.db.get_app_db(), counts)
+            update_track_lookup_stats(ctx.db.get_stats_db(), counts)
             ctx.db.session.commit()
         except BaseException:
             ctx.db.session.rollback()
@@ -51,9 +50,3 @@ def drain_track_lookup_stats(ctx: ScriptContext, partition: int) -> int:
             raise
 
     return len(counts)
-
-
-def run_cleanup_track_lookup_stats(script: Script) -> None:
-    with script.context() as ctx:
-        deleted = delete_old_track_lookup_stats(ctx.db)
-        logger.info("Deleted %d old track lookup stats rows", deleted)

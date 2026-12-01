@@ -17,7 +17,7 @@ from acoustid.data.application import (
 from acoustid.data.stats import (
     find_application_lookup_stats_multi,
     update_lookup_stats,
-    update_user_agent_stats,
+    update_ua_lookup_stats,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,9 +44,8 @@ class UpdateLookupStatsHandler(APIHandler):
                 self.ctx.config.cluster.role,
             )
             raise errors.NotAllowedError()
-        app_db = self.ctx.db.get_app_db()
         update_lookup_stats(
-            app_db,
+            self.ctx.db.get_stats_db(),
             params.application_id,
             params.date,
             params.hour,
@@ -78,9 +77,8 @@ class UpdateUserAgentStatsHandler(APIHandler):
                 self.ctx.config.cluster.role,
             )
             raise errors.NotAllowedError()
-        app_db = self.ctx.db.get_app_db()
-        update_user_agent_stats(
-            app_db,
+        update_ua_lookup_stats(
+            self.ctx.db.get_stats_db(),
             params.application_id,
             params.date,
             params.user_agent,
@@ -127,7 +125,7 @@ class LookupStatsHandler(APIHandler):
         if params.days is not None:
             kwargs["days"] = params.days
         stats = find_application_lookup_stats_multi(
-            self.ctx.db.get_app_db(), application_ids.keys(), **kwargs
+            self.ctx.db.get_stats_db(), application_ids.keys(), **kwargs
         )
         for entry in stats:
             entry["date"] = entry["date"].strftime("%Y-%m-%d")
