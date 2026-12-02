@@ -448,6 +448,16 @@ stats_track_lookups = Table(
     metadata,
     Column("date", Date, primary_key=True),
     Column("track_id", Integer, primary_key=True),
+    # An account id, or a negative anonymous id for a lookup without a user
+    # key, see acoustid.data.stats.lookup_caller_id. 0 for the counts from
+    # before the caller was recorded.
+    Column(
+        "caller_id",
+        BigInteger,
+        primary_key=True,
+        autoincrement=False,
+        server_default=sql.text("0"),
+    ),
     Column("lookups", BigInteger, nullable=False),
     info={"bind_key": "stats"},
 )

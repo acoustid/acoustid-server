@@ -649,7 +649,6 @@ class LookupHandler(APIHandler):
 
     def _caller_id(self, params: "LookupHandlerParams") -> int:
         return lookup_caller_id(
-            self.ctx.config.stats.caller_secret,
             params.account_id,
             str(self.user_agent),
             self.user_ip,

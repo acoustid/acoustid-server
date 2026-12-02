@@ -3,7 +3,6 @@
 
 import datetime
 import hashlib
-import hmac
 import logging
 import urllib.parse
 from collections.abc import Iterable
@@ -376,39 +375,20 @@ def update_user_lookup_stats(
     db.execute(stmt)
 
 
-# Per-track lookup counts, partitioned by track id so a drain's upsert touches
-# rows no other partition's does. Not lookups:*, which the per-application
-# counters above already use. The API writes the per-caller counters below
-# instead; these are drained until the last ones it wrote are gone.
+# Per-track lookup counts per caller, partitioned by track id so a drain's
+# upsert touches rows no other partition's does.
 TRACK_LOOKUP_STATS_PARTITIONS = 256
 TRACK_LOOKUP_STATS_UPSERT_BATCH = 1000
 
 
-def track_lookup_stats_key(partition: int) -> str:
+def track_caller_lookup_stats_key(partition: int) -> str:
     """The live hash for a partition.
 
     The partition is a hash tag, so this key and its stats_draining_key are
     on the same shard behind Envoy (enable_hashtagging) and RENAME between
-    them works.
+    them works. Not track_lookups:*, which held per-track counts before the
+    caller was added and is no longer read.
     """
-    return f"track_lookups:{{{partition:02x}}}"
-
-
-def unpack_track_lookup_stats_field(
-    field: Union[str, bytes],
-) -> tuple[datetime.date, int]:
-    if isinstance(field, bytes):
-        field = field.decode("utf8")
-    date, track_id = field.split(":")
-    return datetime.date.fromisoformat(date), int(track_id)
-
-
-# Per-track lookup counts per caller, the API's replacement for the counters
-# above. A separate hash, so old and new fields never share one. Partitioned
-# by track id like the old ones.
-def track_caller_lookup_stats_key(partition: int) -> str:
-    """The live hash for a partition, with the partition as a hash tag like
-    track_lookup_stats_key."""
     return f"track_caller_lookups:{{{partition:02x}}}"
 
 
@@ -444,12 +424,11 @@ def update_track_caller_lookup_counter(
         logger.warning("Can't update track lookup stats for %s", field, exc_info=True)
 
 
-# The caller of a lookup that carried no user key.
-UNKNOWN_CALLER_ID = 0
+# Set in the caller id of every anonymous lookup.
+ANONYMOUS_CALLER_BIT = 1 << 63
 
 
 def lookup_caller_id(
-    secret: str | None,
     account_id: int | None,
     user_agent: str,
     ip: str,
@@ -457,44 +436,39 @@ def lookup_caller_id(
 ) -> int:
     """Who made a lookup, for counting a client that repeats one once.
 
-    The account, if the lookup carried a user key. Otherwise an anonymous id
-    derived from the user agent and the IP address: the first 63 bits of an
-    HMAC-SHA256 over the month, the user agent and the IP, with the sign bit
-    set, so it is negative and never equals an account id. The same client
-    gets the same id for a month and an unrelated one the next, and without
-    the secret the id says nothing about the IP address. Without a secret
-    configured, anonymous lookups get UNKNOWN_CALLER_ID.
+    The account, if the lookup carried a user key. Otherwise an anonymous id:
+    an 8-byte BLAKE2b of the month, the user agent and the IP address, with
+    the high bit set. As a signed 64-bit integer, which is how PostgreSQL
+    stores it, that is negative, so it never equals an account id or 0. The
+    same client gets the same id for a month and a different one the next.
     """
     if account_id is not None:
         return account_id
-    if not secret:
-        return UNKNOWN_CALLER_ID
-    # Newline-separated: neither a header value nor an address can contain
-    # one, so no two inputs give the same message.
-    message = f"{today:%Y-%m}\n{user_agent}\n{ip}".encode("utf8")
-    digest = hmac.new(secret.encode("utf8"), message, hashlib.sha256).digest()
-    return (int.from_bytes(digest[:8], "big") >> 1) - (1 << 63)
+    message = f"{today:%Y-%m}:{user_agent}:{ip}".encode("utf8")
+    digest = hashlib.blake2b(message, digest_size=8).digest()
+    value = int.from_bytes(digest, "big") | ANONYMOUS_CALLER_BIT
+    return value - (1 << 64)
 
 
 def update_track_lookup_stats(
-    db: StatsDB, counts: dict[tuple[datetime.date, int], int]
+    db: StatsDB, counts: dict[tuple[datetime.date, int, int], int]
 ) -> None:
-    """Add the counts to stats_track_lookups.
+    """Add the per-caller counts to stats_track_lookups.
 
     Sorted, so drains that ever run at the same time lock rows in the same
     order and cannot deadlock.
     """
     table = schema.stats_track_lookups
     rows = [
-        {"date": date, "track_id": track_id, "lookups": count}
-        for (date, track_id), count in sorted(counts.items())
+        {"date": date, "track_id": track_id, "caller_id": caller_id, "lookups": count}
+        for (date, track_id, caller_id), count in sorted(counts.items())
     ]
     batch = TRACK_LOOKUP_STATS_UPSERT_BATCH
     for start in range(0, len(rows), batch):
         end = start + batch
         stmt = insert(table).values(rows[start:end])
         stmt = stmt.on_conflict_do_update(
-            index_elements=[table.c.date, table.c.track_id],
+            index_elements=[table.c.date, table.c.track_id, table.c.caller_id],
             set_={"lookups": table.c.lookups + stmt.excluded.lookups},
         )
         db.execute(stmt)

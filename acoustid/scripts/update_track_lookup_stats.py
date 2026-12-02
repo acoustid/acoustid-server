@@ -6,8 +6,8 @@ import logging
 
 from acoustid.data.stats import (
     TRACK_LOOKUP_STATS_PARTITIONS,
-    track_lookup_stats_key,
-    unpack_track_lookup_stats_field,
+    track_caller_lookup_stats_key,
+    unpack_track_caller_lookup_stats_field,
     update_track_lookup_stats,
 )
 from acoustid.script import Script, ScriptContext
@@ -28,13 +28,13 @@ def drain_track_lookup_stats(ctx: ScriptContext, partition: int) -> int:
     """Move one partition's counters from redis to stats_track_lookups. See
     acoustid.scripts.stats_drain for what happens on a failure."""
     redis = ctx.redis
-    root_key = track_lookup_stats_key(partition)
+    root_key = track_caller_lookup_stats_key(partition)
     fields = take_stats_hash(redis, root_key)
 
-    counts: dict[tuple[datetime.date, int], int] = {}
+    counts: dict[tuple[datetime.date, int, int], int] = {}
     for raw_field, count in fields.items():
         try:
-            key = unpack_track_lookup_stats_field(raw_field)
+            key = unpack_track_caller_lookup_stats_field(raw_field)
         except ValueError:
             logger.warning("Discarding invalid track lookup stats field %r", raw_field)
             continue
