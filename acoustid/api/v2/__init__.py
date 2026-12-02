@@ -647,13 +647,16 @@ class LookupHandler(APIHandler):
             params.user_key_id,
         )
 
-    def _caller_id(self, params: "LookupHandlerParams") -> int:
-        return lookup_caller_id(
-            params.account_id,
-            str(self.user_agent),
-            self.user_ip,
-            datetime.datetime.now(datetime.timezone.utc).date(),
+    def _count_track_lookup(
+        self, params: "LookupHandlerParams", track_id: int, counters: Redis | None
+    ) -> None:
+        # One date for both, so a lookup at midnight at the end of a month
+        # does not store one month's caller id under the next month's date.
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        caller_id = lookup_caller_id(
+            params.account_id, str(self.user_agent), self.user_ip, today
         )
+        update_track_caller_lookup_counter(counters, today, track_id, caller_id)
 
     def check_for_missing_recordings(
         self, expected_mbids: Iterable[str], meta: List[Dict[str, Any]]
@@ -1171,9 +1174,7 @@ class LookupHandler(APIHandler):
                 # searcher returns matches above the score threshold, best
                 # first, so any first match is one the response includes.
                 if matches and self.ctx.config.stats.track_lookups:
-                    update_track_caller_lookup_counter(
-                        counters, matches[0].track_id, self._caller_id(params)
-                    )
+                    self._count_track_lookup(params, matches[0].track_id, counters)
                 if statsd is not None:
                     statsd.incr("api.lookup.searches.total")
                     statsd.incr("api.lookup.matches.total", len(matches))

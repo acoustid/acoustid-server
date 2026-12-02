@@ -75,11 +75,11 @@ def clean():
 @with_script_context
 def test_counter_is_partitioned_by_track_id(ctx: ScriptContext) -> None:
     clear_redis(ctx)
-    update_track_caller_lookup_counter(ctx.redis, 1234, 7)
-    update_track_caller_lookup_counter(ctx.redis, 1234, 7)
-    update_track_caller_lookup_counter(ctx.redis, 1234, -5)
+    update_track_caller_lookup_counter(ctx.redis, TODAY, 1234, 7)
+    update_track_caller_lookup_counter(ctx.redis, TODAY, 1234, 7)
+    update_track_caller_lookup_counter(ctx.redis, TODAY, 1234, -5)
     update_track_caller_lookup_counter(
-        ctx.redis, 1234 + TRACK_LOOKUP_STATS_PARTITIONS, 7
+        ctx.redis, TODAY, 1234 + TRACK_LOOKUP_STATS_PARTITIONS, 7
     )
 
     key = track_caller_lookup_stats_key(1234 % TRACK_LOOKUP_STATS_PARTITIONS)
@@ -93,7 +93,7 @@ def test_counter_is_partitioned_by_track_id(ctx: ScriptContext) -> None:
 
 
 def test_counter_without_redis_is_a_no_op() -> None:
-    update_track_caller_lookup_counter(None, 1, 1)
+    update_track_caller_lookup_counter(None, TODAY, 1, 1)
 
 
 MONTH_DAY = datetime.date(2026, 12, 2)
@@ -246,9 +246,9 @@ def test_invalid_fields_are_discarded(ctx: ScriptContext) -> None:
 @with_script_context
 def test_run_drains_every_partition(ctx: ScriptContext) -> None:
     clear_redis(ctx)
-    update_track_caller_lookup_counter(ctx.redis, 0, 1)
-    update_track_caller_lookup_counter(ctx.redis, 255, 1)
-    update_track_caller_lookup_counter(ctx.redis, 1000, -1)
+    update_track_caller_lookup_counter(ctx.redis, TODAY, 0, 1)
+    update_track_caller_lookup_counter(ctx.redis, TODAY, 255, 1)
+    update_track_caller_lookup_counter(ctx.redis, TODAY, 1000, -1)
 
     assert tests.script is not None
     run_update_track_lookup_stats(tests.script)

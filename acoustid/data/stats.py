@@ -408,11 +408,11 @@ def unpack_track_caller_lookup_stats_field(
 
 
 def update_track_caller_lookup_counter(
-    redis: Redis | None, track_id: int, caller_id: int
+    redis: Redis | None, today: datetime.date, track_id: int, caller_id: int
 ) -> None:
+    """Count a lookup. The caller of `today`'s month, see lookup_caller_id."""
     if redis is None:
         return
-    today = datetime.datetime.now(datetime.timezone.utc).date()
     root_key = track_caller_lookup_stats_key(track_id % TRACK_LOOKUP_STATS_PARTITIONS)
     field = pack_track_caller_lookup_stats_field(today, track_id, caller_id)
     try:
