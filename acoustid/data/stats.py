@@ -2,6 +2,8 @@
 # Distributed under the MIT license, see the LICENSE file for details.
 
 import datetime
+import hashlib
+import hmac
 import logging
 import urllib.parse
 from collections.abc import Iterable
@@ -376,7 +378,8 @@ def update_user_lookup_stats(
 
 # Per-track lookup counts, partitioned by track id so a drain's upsert touches
 # rows no other partition's does. Not lookups:*, which the per-application
-# counters above already use.
+# counters above already use. The API writes the per-caller counters below
+# instead; these are drained until the last ones it wrote are gone.
 TRACK_LOOKUP_STATS_PARTITIONS = 256
 TRACK_LOOKUP_STATS_UPSERT_BATCH = 1000
 
@@ -391,10 +394,6 @@ def track_lookup_stats_key(partition: int) -> str:
     return f"track_lookups:{{{partition:02x}}}"
 
 
-def pack_track_lookup_stats_field(date: datetime.date, track_id: int) -> str:
-    return f"{date.isoformat()}:{track_id}"
-
-
 def unpack_track_lookup_stats_field(
     field: Union[str, bytes],
 ) -> tuple[datetime.date, int]:
@@ -404,12 +403,38 @@ def unpack_track_lookup_stats_field(
     return datetime.date.fromisoformat(date), int(track_id)
 
 
-def update_track_lookup_counter(redis: Redis | None, track_id: int) -> None:
+# Per-track lookup counts per caller, the API's replacement for the counters
+# above. A separate hash, so old and new fields never share one. Partitioned
+# by track id like the old ones.
+def track_caller_lookup_stats_key(partition: int) -> str:
+    """The live hash for a partition, with the partition as a hash tag like
+    track_lookup_stats_key."""
+    return f"track_caller_lookups:{{{partition:02x}}}"
+
+
+def pack_track_caller_lookup_stats_field(
+    date: datetime.date, track_id: int, caller_id: int
+) -> str:
+    return f"{date.isoformat()}:{track_id}:{caller_id}"
+
+
+def unpack_track_caller_lookup_stats_field(
+    field: Union[str, bytes],
+) -> tuple[datetime.date, int, int]:
+    if isinstance(field, bytes):
+        field = field.decode("utf8")
+    date, track_id, caller_id = field.split(":")
+    return datetime.date.fromisoformat(date), int(track_id), int(caller_id)
+
+
+def update_track_caller_lookup_counter(
+    redis: Redis | None, track_id: int, caller_id: int
+) -> None:
     if redis is None:
         return
     today = datetime.datetime.now(datetime.timezone.utc).date()
-    root_key = track_lookup_stats_key(track_id % TRACK_LOOKUP_STATS_PARTITIONS)
-    field = pack_track_lookup_stats_field(today, track_id)
+    root_key = track_caller_lookup_stats_key(track_id % TRACK_LOOKUP_STATS_PARTITIONS)
+    field = pack_track_caller_lookup_stats_field(today, track_id, caller_id)
     try:
         redis.hincrby(root_key, field, 1)
         redis.expire(root_key, STATS_COUNTER_TTL)
@@ -417,6 +442,38 @@ def update_track_lookup_counter(redis: Redis | None, track_id: int) -> None:
         # Losing a counter increment does not affect the request that triggered
         # it, so this is not worth reporting per occurrence.
         logger.warning("Can't update track lookup stats for %s", field, exc_info=True)
+
+
+# The caller of a lookup that carried no user key.
+UNKNOWN_CALLER_ID = 0
+
+
+def lookup_caller_id(
+    secret: str | None,
+    account_id: int | None,
+    user_agent: str,
+    ip: str,
+    today: datetime.date,
+) -> int:
+    """Who made a lookup, for counting a client that repeats one once.
+
+    The account, if the lookup carried a user key. Otherwise an anonymous id
+    derived from the user agent and the IP address: the first 63 bits of an
+    HMAC-SHA256 over the month, the user agent and the IP, with the sign bit
+    set, so it is negative and never equals an account id. The same client
+    gets the same id for a month and an unrelated one the next, and without
+    the secret the id says nothing about the IP address. Without a secret
+    configured, anonymous lookups get UNKNOWN_CALLER_ID.
+    """
+    if account_id is not None:
+        return account_id
+    if not secret:
+        return UNKNOWN_CALLER_ID
+    # Newline-separated: neither a header value nor an address can contain
+    # one, so no two inputs give the same message.
+    message = f"{today:%Y-%m}\n{user_agent}\n{ip}".encode("utf8")
+    digest = hmac.new(secret.encode("utf8"), message, hashlib.sha256).digest()
+    return (int.from_bytes(digest[:8], "big") >> 1) - (1 << 63)
 
 
 def update_track_lookup_stats(

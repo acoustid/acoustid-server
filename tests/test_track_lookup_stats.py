@@ -17,9 +17,12 @@ from acoustid.cron import create_schedule
 from acoustid.data.stats import (
     STATS_COUNTER_TTL,
     TRACK_LOOKUP_STATS_PARTITIONS,
+    UNKNOWN_CALLER_ID,
+    lookup_caller_id,
     stats_draining_key,
+    track_caller_lookup_stats_key,
     track_lookup_stats_key,
-    update_track_lookup_counter,
+    update_track_caller_lookup_counter,
 )
 from acoustid.script import ScriptContext
 from acoustid.scripts import update_track_lookup_stats as script_module
@@ -43,8 +46,11 @@ DAY = datetime.timedelta(days=1)
 def clear_redis(ctx: ScriptContext) -> None:
     keys = []
     for partition in range(TRACK_LOOKUP_STATS_PARTITIONS):
-        key = track_lookup_stats_key(partition)
-        keys += [key, stats_draining_key(key)]
+        for key in (
+            track_lookup_stats_key(partition),
+            track_caller_lookup_stats_key(partition),
+        ):
+            keys += [key, stats_draining_key(key)]
     ctx.redis.delete(*keys)
 
 
@@ -58,9 +64,9 @@ def stored_counts(ctx: ScriptContext) -> dict[tuple[datetime.date, int], int]:
 def clean():
     assert tests.script is not None
     stats = tests.script.config.stats
-    saved = (stats.track_lookups, stats.user_agents)
+    saved = (stats.track_lookups, stats.user_agents, stats.caller_secret)
     yield
-    stats.track_lookups, stats.user_agents = saved
+    stats.track_lookups, stats.user_agents, stats.caller_secret = saved
     with tests.script.context() as ctx:
         clear_redis(ctx)
         ctx.db.get_stats_db().execute(schema.stats_track_lookups.delete())
@@ -70,21 +76,58 @@ def clean():
 @with_script_context
 def test_counter_is_partitioned_by_track_id(ctx: ScriptContext) -> None:
     clear_redis(ctx)
-    update_track_lookup_counter(ctx.redis, 1234)
-    update_track_lookup_counter(ctx.redis, 1234)
-    update_track_lookup_counter(ctx.redis, 1234 + TRACK_LOOKUP_STATS_PARTITIONS)
+    update_track_caller_lookup_counter(ctx.redis, 1234, 7)
+    update_track_caller_lookup_counter(ctx.redis, 1234, 7)
+    update_track_caller_lookup_counter(ctx.redis, 1234, -5)
+    update_track_caller_lookup_counter(
+        ctx.redis, 1234 + TRACK_LOOKUP_STATS_PARTITIONS, 7
+    )
 
-    key = track_lookup_stats_key(1234 % TRACK_LOOKUP_STATS_PARTITIONS)
-    assert key == "track_lookups:{d2}"
+    key = track_caller_lookup_stats_key(1234 % TRACK_LOOKUP_STATS_PARTITIONS)
+    assert key == "track_caller_lookups:{d2}"
     assert 0 < ctx.redis.ttl(key) <= STATS_COUNTER_TTL.total_seconds()
     assert ctx.redis.hgetall(key) == {
-        f"{TODAY.isoformat()}:1234".encode(): b"2",
-        f"{TODAY.isoformat()}:{1234 + TRACK_LOOKUP_STATS_PARTITIONS}".encode(): b"1",
+        f"{TODAY.isoformat()}:1234:7".encode(): b"2",
+        f"{TODAY.isoformat()}:1234:-5".encode(): b"1",
+        f"{TODAY.isoformat()}:{1234 + TRACK_LOOKUP_STATS_PARTITIONS}:7".encode(): b"1",
     }
 
 
 def test_counter_without_redis_is_a_no_op() -> None:
-    update_track_lookup_counter(None, 1)
+    update_track_caller_lookup_counter(None, 1, 1)
+
+
+MONTH_DAY = datetime.date(2026, 12, 2)
+
+
+def test_caller_of_a_lookup_with_a_user_key_is_its_account() -> None:
+    assert lookup_caller_id("s", 9201, "ua", "192.0.2.1", MONTH_DAY) == 9201
+    assert lookup_caller_id(None, 9201, "ua", "192.0.2.1", MONTH_DAY) == 9201
+
+
+def test_anonymous_caller_id() -> None:
+    caller_id = lookup_caller_id("s", None, "ua", "192.0.2.1", MONTH_DAY)
+    assert -(1 << 63) <= caller_id < 0
+    # Stable within the month.
+    end_of_month = datetime.date(2026, 12, 31)
+    assert lookup_caller_id("s", None, "ua", "192.0.2.1", end_of_month) == caller_id
+    # A different month, client or secret is a different caller.
+    others = {
+        lookup_caller_id("s", None, "ua", "192.0.2.1", datetime.date(2027, 1, 1)),
+        lookup_caller_id("s", None, "ua2", "192.0.2.1", MONTH_DAY),
+        lookup_caller_id("s", None, "ua", "192.0.2.2", MONTH_DAY),
+        lookup_caller_id("t", None, "ua", "192.0.2.1", MONTH_DAY),
+        # The fields are separated, not run together.
+        lookup_caller_id("s", None, "ua1", "92.0.2.1", MONTH_DAY),
+    }
+    assert caller_id not in others
+    assert len(others) == 5
+
+
+def test_anonymous_caller_without_a_secret_is_unknown() -> None:
+    assert UNKNOWN_CALLER_ID == 0
+    assert lookup_caller_id(None, None, "ua", "192.0.2.1", MONTH_DAY) == 0
+    assert lookup_caller_id("", None, "ua", "192.0.2.1", MONTH_DAY) == 0
 
 
 @with_script_context
@@ -185,9 +228,9 @@ def test_invalid_fields_are_discarded(ctx: ScriptContext) -> None:
 @with_script_context
 def test_run_drains_every_partition(ctx: ScriptContext) -> None:
     clear_redis(ctx)
-    update_track_lookup_counter(ctx.redis, 0)
-    update_track_lookup_counter(ctx.redis, 255)
-    update_track_lookup_counter(ctx.redis, 1000)
+    for track_id in (0, 255, 1000):
+        key = track_lookup_stats_key(track_id % TRACK_LOOKUP_STATS_PARTITIONS)
+        ctx.redis.hset(key, f"{TODAY.isoformat()}:{track_id}", 1)
 
     assert tests.script is not None
     run_update_track_lookup_stats(tests.script)
@@ -207,7 +250,7 @@ INSERT INTO fingerprint (length, fingerprint, track_id, submission_count)
     ctx.db.session.commit()
 
 
-def lookup(ctx: ScriptContext, **extra: str) -> None:
+def lookup(ctx: ScriptContext, user_agent: str = "test/1.0", **extra: str) -> None:
     values = {
         "format": "json",
         "client": "app1key",
@@ -215,24 +258,62 @@ def lookup(ctx: ScriptContext, **extra: str) -> None:
         "fingerprint": TEST_1_FP,
         **extra,
     }
-    builder = EnvironBuilder(method="POST", data=values)
-    resp = LookupHandler(ctx).handle(Request(builder.get_environ()))
+    builder = EnvironBuilder(
+        method="POST",
+        data=values,
+        headers=[("User-Agent", user_agent)],
+    )
+    environ = builder.get_environ()
+    environ["REMOTE_ADDR"] = "192.0.2.1"
+    resp = LookupHandler(ctx).handle(Request(environ))
     assert resp.status == "200 OK"
 
 
+def caller_counts(ctx: ScriptContext, track_id: int) -> dict[bytes, bytes]:
+    key = track_caller_lookup_stats_key(track_id % TRACK_LOOKUP_STATS_PARTITIONS)
+    return ctx.redis.hgetall(key)
+
+
 @with_script_context
-def test_lookup_counts_the_top_result(ctx: ScriptContext) -> None:
+def test_lookup_counts_the_top_result_per_caller(ctx: ScriptContext) -> None:
     clear_redis(ctx)
     ctx.config.stats.track_lookups = True
+    ctx.config.stats.caller_secret = "secret"
     add_matching_fingerprint(ctx)
 
     lookup(ctx)
     lookup(ctx)
+    lookup(ctx, user_agent="other/2.0")
+    lookup(ctx, user="user1key")
     # A trackid query names its track; it is not counted.
     lookup(ctx, trackid="eb31d1c3-950e-468b-9e36-e46fa75b1291")
 
-    key = track_lookup_stats_key(1)
-    assert ctx.redis.hgetall(key) == {f"{TODAY.isoformat()}:1".encode(): b"2"}
+    def anonymous(user_agent: str) -> int:
+        return lookup_caller_id("secret", None, user_agent, "192.0.2.1", TODAY)
+
+    assert caller_counts(ctx, 1) == {
+        f"{TODAY.isoformat()}:1:{anonymous('test/1.0')}".encode(): b"2",
+        f"{TODAY.isoformat()}:1:{anonymous('other/2.0')}".encode(): b"1",
+        f"{TODAY.isoformat()}:1:1".encode(): b"1",
+    }
+    # The per-track counters are no longer written.
+    assert not ctx.redis.exists(track_lookup_stats_key(1))
+
+
+@with_script_context
+def test_lookup_without_a_caller_secret(ctx: ScriptContext) -> None:
+    clear_redis(ctx)
+    ctx.config.stats.track_lookups = True
+    ctx.config.stats.caller_secret = None
+    add_matching_fingerprint(ctx)
+
+    lookup(ctx)
+    lookup(ctx, user="user1key")
+
+    assert caller_counts(ctx, 1) == {
+        f"{TODAY.isoformat()}:1:{UNKNOWN_CALLER_ID}".encode(): b"1",
+        f"{TODAY.isoformat()}:1:1".encode(): b"1",
+    }
 
 
 @with_script_context
@@ -275,12 +356,11 @@ def test_lookup_sends_its_counters_in_one_round_trip(ctx: ScriptContext) -> None
             )
 
     assert not [c for c in direct if c.startswith("HINCRBY ")]
-    stats_prefixes = ("EXPIRE lookups:", "EXPIRE ua:", "EXPIRE track_lookups:")
+    stats_prefixes = ("EXPIRE lookups:", "EXPIRE ua:", "EXPIRE track_caller_lookups:")
     assert not [c for c in direct if c.startswith(stats_prefixes)]
     assert len(sent) == 1
     assert sorted(sent[0]) == ["EXPIRE"] * 7 + ["HINCRBY"] * 7
-    key = track_lookup_stats_key(1)
-    assert ctx.redis.hgetall(key) == {f"{TODAY.isoformat()}:1".encode(): b"3"}
+    assert list(caller_counts(ctx, 1).values()) == [b"3"]
 
 
 @with_script_context
@@ -303,6 +383,7 @@ def test_lookup_counts_nothing_when_disabled(ctx: ScriptContext) -> None:
 def assert_no_track_counters(ctx: ScriptContext) -> None:
     for partition in range(TRACK_LOOKUP_STATS_PARTITIONS):
         assert not ctx.redis.exists(track_lookup_stats_key(partition))
+        assert not ctx.redis.exists(track_caller_lookup_stats_key(partition))
 
 
 def test_tasks_are_registered_and_scheduled() -> None:

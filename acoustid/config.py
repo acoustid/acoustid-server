@@ -659,15 +659,21 @@ class StatsConfig(BaseConfig):
     def __init__(self) -> None:
         # Per-IP user agent counts, stats_user_agents.
         self.user_agents = True
-        # Per-track daily counts, stats_track_lookups. Off until the table
-        # exists where the worker writes it.
+        # Per-track daily counts per caller. Off until the table exists where
+        # the worker writes it.
         self.track_lookups = False
+        # Key for the anonymous caller ids of lookups without a user key, see
+        # acoustid.data.stats.lookup_caller_id.
+        self.caller_secret: str | None = None
 
     def read_section(self, parser: RawConfigParser, section: str) -> None:
         if parser.has_option(section, "user_agents"):
             self.user_agents = parser.getboolean(section, "user_agents")
         if parser.has_option(section, "track_lookups"):
             self.track_lookups = parser.getboolean(section, "track_lookups")
+        read_config_secret_str_option(
+            parser, section, self, "caller_secret", "caller_secret"
+        )
 
     def read_env(self, prefix: str) -> None:
         read_env_item(
@@ -676,6 +682,7 @@ class StatsConfig(BaseConfig):
         read_env_item(
             self, "track_lookups", prefix + "STATS_TRACK_LOOKUPS", convert=str_to_bool
         )
+        read_env_item(self, "caller_secret", prefix + "STATS_CALLER_SECRET")
 
 
 class MailConfig(BaseConfig):

@@ -64,8 +64,13 @@ mb_oauth_client_secret=XXX
 [stats]
 ; per-IP user agent counts from lookups
 user_agents=true
-; per-track daily lookup counts, needs the stats_track_lookups table
+; per-track daily lookup counts per caller, needs the
+; stats_track_caller_lookups table
 track_lookups=false
+; key for the anonymous caller ids of lookups without a user key; without it
+; they are all counted as one caller
+;caller_secret=
+;caller_secret_file=
 
 [sentry]
 dsn=

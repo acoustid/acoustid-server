@@ -19,6 +19,7 @@ def test_defaults() -> None:
     config = Config()
     assert config.stats.user_agents is True
     assert config.stats.track_lookups is False
+    assert config.stats.caller_secret is None
 
 
 def test_read_from_file(tmp_path) -> None:
@@ -37,6 +38,23 @@ def test_read_from_env() -> None:
         config.read_env()
     assert config.stats.user_agents is False
     assert config.stats.track_lookups is True
+
+
+def test_caller_secret_from_file(tmp_path) -> None:
+    secret = tmp_path / "caller_secret"
+    secret.write_text("s3cret\n")
+    path = tmp_path / "acoustid.conf"
+    path.write_text(f"[stats]\ncaller_secret_file={secret}\n")
+    config = Config()
+    config.read(str(path))
+    assert config.stats.caller_secret == "s3cret"
+
+
+def test_caller_secret_from_env() -> None:
+    with mock.patch.dict(os.environ, {"ACOUSTID_STATS_CALLER_SECRET": "s3cret"}):
+        config = Config()
+        config.read_env()
+    assert config.stats.caller_secret == "s3cret"
 
 
 @pytest.fixture(autouse=True)

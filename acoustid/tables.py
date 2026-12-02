@@ -459,6 +459,18 @@ sqlalchemy.event.listen(
     DDL("ALTER TABLE stats_track_lookups SET (fillfactor = 80)"),
 )
 
+# Lookups per track and caller per day. The caller is an account id, or a
+# negative anonymous id, see acoustid.data.stats.lookup_caller_id.
+stats_track_caller_lookups = Table(
+    "stats_track_caller_lookups",
+    metadata,
+    Column("date", Date, primary_key=True),
+    Column("track_id", Integer, primary_key=True),
+    Column("caller_id", BigInteger, primary_key=True),
+    Column("lookups", Integer, nullable=False),
+    info={"bind_key": "stats"},
+)
+
 # Lookups per application, user agent and IP address per day.
 stats_ua_lookups = Table(
     "stats_ua_lookups",
