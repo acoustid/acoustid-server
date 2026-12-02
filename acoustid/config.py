@@ -659,8 +659,7 @@ class StatsConfig(BaseConfig):
     def __init__(self) -> None:
         # Per-IP user agent counts, stats_user_agents.
         self.user_agents = True
-        # Per-track daily counts per caller. Off until the table exists where
-        # the worker writes it.
+        # Per-track daily counts per caller, stats_track_lookups.
         self.track_lookups = False
         # Key for the anonymous caller ids of lookups without a user key, see
         # acoustid.data.stats.lookup_caller_id.
