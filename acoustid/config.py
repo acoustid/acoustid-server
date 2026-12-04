@@ -659,8 +659,7 @@ class StatsConfig(BaseConfig):
     def __init__(self) -> None:
         # Per-IP user agent counts, stats_user_agents.
         self.user_agents = True
-        # Per-track daily counts, stats_track_lookups. Off until the table
-        # exists where the worker writes it.
+        # Per-track daily counts per caller, stats_track_lookups.
         self.track_lookups = False
 
     def read_section(self, parser: RawConfigParser, section: str) -> None:

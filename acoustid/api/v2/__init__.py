@@ -59,8 +59,9 @@ from acoustid.data.musicbrainz import lookup_metadata
 from acoustid.data.search_config import SearchConfig, SearchConfigCache
 from acoustid.data.stats import (
     flush_stats_counters,
+    lookup_caller_id,
     update_lookup_counter,
-    update_track_lookup_counter,
+    update_track_caller_lookup_counter,
     update_ua_lookup_counter,
 )
 from acoustid.data.submission import insert_submission, lookup_submission_status
@@ -646,6 +647,17 @@ class LookupHandler(APIHandler):
             params.user_key_id,
         )
 
+    def _count_track_lookup(
+        self, params: "LookupHandlerParams", track_id: int, counters: Redis | None
+    ) -> None:
+        # One date for both, so a lookup at midnight at the end of a month
+        # does not store one month's caller id under the next month's date.
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        caller_id = lookup_caller_id(
+            params.account_id, str(self.user_agent), self.user_ip, today
+        )
+        update_track_caller_lookup_counter(counters, today, track_id, caller_id)
+
     def check_for_missing_recordings(
         self, expected_mbids: Iterable[str], meta: List[Dict[str, Any]]
     ) -> None:
@@ -1162,7 +1174,7 @@ class LookupHandler(APIHandler):
                 # searcher returns matches above the score threshold, best
                 # first, so any first match is one the response includes.
                 if matches and self.ctx.config.stats.track_lookups:
-                    update_track_lookup_counter(counters, matches[0].track_id)
+                    self._count_track_lookup(params, matches[0].track_id, counters)
                 if statsd is not None:
                     statsd.incr("api.lookup.searches.total")
                     statsd.incr("api.lookup.matches.total", len(matches))
