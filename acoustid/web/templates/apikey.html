@@ -1,6 +1,13 @@
 {% extends "_base.html" %}
 {% from "_macros.html" import account_name %}
 {% set nav = 'account' %}
+{% block extra_js %}
+{% if not sponsor_banner_season %}
+{# Before first paint, so a callout closed earlier does not flash. It comes
+   back half a year after it was closed. #}
+<script>try{var c=Number(localStorage.getItem("sponsor-callout-closed"));if(c&&Date.now()-c<182*864e5)document.documentElement.classList.add("sponsor-callout-closed")}catch(e){}</script>
+{% endif %}
+{% endblock %}
 {% block content %}
 
 <div class="account">
@@ -13,6 +20,19 @@
   </div>
 
   {% if notice %}<div class="notice"><p>{{ notice }}</p></div>{% endif %}
+
+  {# Not while the site-wide sponsor banner is up, which asks the same. #}
+  {% if not sponsor_banner_season %}
+  <aside class="sponsor-callout">
+    <button type="button" class="sponsor-callout-close" title="Close" aria-label="Close">&times;</button>
+    <h2>Support AcoustID</h2>
+    <p>
+      AcoustID is free to use in open source applications. If it is useful to you, please
+      consider sponsoring the project. It helps keep the service running and free for everyone.
+    </p>
+    <p><a class="btn" href="{{ SPONSOR_URL }}">Sponsor on GitHub</a></p>
+  </aside>
+  {% endif %}
 
   <section>
     <div class="section-head"><h2>API key</h2></div>

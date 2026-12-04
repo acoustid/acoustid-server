@@ -53,6 +53,12 @@
       <button type="submit" class="btn">Decline</button>
     </form>
   </div>
+  {% if request_info.application_requires_user_key %}
+  <p class="sponsor-note">
+    AcoustID is free to use with this application. If you find it useful, you can
+    <a href="{{ SPONSOR_URL }}">support it on GitHub Sponsors</a>.
+  </p>
+  {% endif %}
 </div>
 
 {% endblock %}

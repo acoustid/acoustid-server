@@ -174,6 +174,7 @@ def decide(approve: bool) -> Any:
         title="Application connected" if approve else "Request declined",
         approved=approve,
         application_name=pending["application_name"],
+        show_sponsor_note=approve and pending["application_requires_user_key"],
     )
 
 

@@ -392,6 +392,42 @@ canvas.errline { height: 56px; image-rendering: auto; }
 .maintenance-header p { margin: 0; padding-block: 10px; }
 .maintenance-header a { color: inherit; text-decoration: underline; }
 
+/* Sponsor banner, around the end of the year */
+
+.sponsor-banner { background: #fff4e0; font-size: 15px; border-bottom: 1px solid #f0dcb4; }
+.sponsor-banner .wrap { display: flex; align-items: flex-start; gap: 12px; }
+.sponsor-banner p { margin: 0; padding-block: 10px; flex: 1; color: var(--ink-2); }
+.sponsor-banner-close {
+  display: none; flex: none; margin-top: 6px; padding: 0 6px; border: 0; background: none;
+  font-size: 22px; line-height: 1.2; color: var(--muted); cursor: pointer;
+}
+.sponsor-banner-close:hover { color: var(--ink); }
+/* Without JavaScript there is no way to close it, so no button. */
+.js .sponsor-banner-close { display: block; }
+.sponsor-banner-closed .sponsor-banner { display: none; }
+
+/* Sponsor callout at the top of the account page */
+
+.sponsor-callout {
+  position: relative; background: #fff4e0; border: 1px solid #f0dcb4; border-radius: var(--radius);
+  padding: 14px 44px 14px 18px; margin-bottom: 28px;
+}
+.sponsor-callout h2 { margin: 0 0 6px; font-size: 1.1rem; }
+.sponsor-callout p { margin: 0 0 10px; color: var(--ink-2); }
+.sponsor-callout p:last-child { margin-bottom: 0; }
+.sponsor-callout .btn { background: #fff; }
+.sponsor-callout-close {
+  display: none; position: absolute; top: 6px; right: 8px; padding: 0 6px; border: 0;
+  background: none; font-size: 22px; line-height: 1.2; color: var(--muted); cursor: pointer;
+}
+.sponsor-callout-close:hover { color: var(--ink); }
+.js .sponsor-callout-close { display: block; }
+.sponsor-callout-closed .sponsor-callout { display: none; }
+
+/* A quiet note about sponsoring, on the link pages */
+
+.sponsor-note { margin-top: 28px; color: var(--muted); font-size: 14px; }
+
 /* Content pages written in Markdown */
 
 .prose { max-width: 760px; }

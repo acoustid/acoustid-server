@@ -19,6 +19,12 @@
   <p>You can close this tab.</p>
   {% endif %}
   <p class="links"><a href="{{ url_for('link.my_keys') }}">Connected applications</a></p>
+  {% if show_sponsor_note %}
+  <p class="sponsor-note">
+    AcoustID is free to use with this application. If you find it useful, you can
+    <a href="{{ SPONSOR_URL }}">support it on GitHub Sponsors</a>.
+  </p>
+  {% endif %}
 </div>
 
 {% endblock %}

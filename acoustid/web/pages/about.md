@@ -61,6 +61,9 @@ You can help by submitting fingerprints from your music collection,
 [contributing to the code][gh], or just spreading the word. Get in touch
 through the [contact page](/contact).
 
+AcoustID is free for open source applications. If you find it useful, you can
+also support it on [GitHub Sponsors][sponsors].
+
 [mb]: https://musicbrainz.org/
 [mbid]: https://musicbrainz.org/doc/MusicBrainz_Identifier
 [lukas]: https://oxygene.sk/
@@ -68,3 +71,4 @@ through the [contact page](/contact).
 [beets]: https://beets.io/
 [biz]: https://acoustid.biz/
 [gh]: https://github.com/acoustid
+[sponsors]: https://github.com/sponsors/acoustid
