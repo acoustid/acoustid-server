@@ -382,6 +382,7 @@ def get_pending_link_request(conn: AppDB, code: str) -> dict[str, Any] | None:
             app.c.name.label("application_name"),
             app.c.created.label("application_created"),
             app.c.website.label("application_website"),
+            app.c.requires_user_key.label("application_requires_user_key"),
         )
         .select_from(key.join(app, app.c.id == key.c.application_id))
         .where(key.c.link_code == normalize_link_code(code))

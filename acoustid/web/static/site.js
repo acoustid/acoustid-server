@@ -23,6 +23,32 @@ function setPressed(group, button) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  // Closing the sponsor callout hides it for half a year.
+  const sponsorCallout = document.querySelector(".sponsor-callout");
+  if (sponsorCallout) {
+    sponsorCallout.querySelector(".sponsor-callout-close").addEventListener("click", () => {
+      document.documentElement.classList.add("sponsor-callout-closed");
+      try {
+        localStorage.setItem("sponsor-callout-closed", String(Date.now()));
+      } catch (e) {
+        // Closed for this page only.
+      }
+    });
+  }
+
+  // Closing the sponsor banner hides it until next season's.
+  const sponsorBanner = document.querySelector(".sponsor-banner");
+  if (sponsorBanner) {
+    sponsorBanner.querySelector(".sponsor-banner-close").addEventListener("click", () => {
+      document.documentElement.classList.add("sponsor-banner-closed");
+      try {
+        localStorage.setItem("sponsor-banner-closed", sponsorBanner.dataset.season);
+      } catch (e) {
+        // Closed for this page only.
+      }
+    });
+  }
+
   // The phone menu button.
   const navToggle = document.querySelector(".nav-toggle");
   if (navToggle) {

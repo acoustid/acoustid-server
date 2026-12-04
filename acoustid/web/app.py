@@ -1,3 +1,4 @@
+import datetime
 import os
 
 from flask import Flask, render_template, request, session
@@ -8,6 +9,7 @@ from acoustid.script import Script
 from acoustid.web import db
 from acoustid.web.filters import register_filters
 from acoustid.web.session import SESSION_LIFETIME, SessionInterface
+from acoustid.web.sponsor import SPONSOR_URL, sponsor_banner_season
 from acoustid.web.views.admin import admin_page
 from acoustid.web.views.apps import apps_page
 from acoustid.web.views.email import email_page
@@ -56,12 +58,14 @@ def make_application(config_filename=None, tests=False):
         return dict(
             account_id=session.get("id"),
             show_maintenace_banner=config.website.maintenance,
+            sponsor_banner_season=sponsor_banner_season(datetime.date.today()),
         )
 
     register_filters(app)
     # A global rather than a context value: macros imported from another
     # template see globals, but not the context.
     app.jinja_env.globals["BOT_ACCOUNT_ID"] = BOT_ACCOUNT_ID
+    app.jinja_env.globals["SPONSOR_URL"] = SPONSOR_URL
 
     @app.errorhandler(404)
     def page_not_found(error: HTTPException):
