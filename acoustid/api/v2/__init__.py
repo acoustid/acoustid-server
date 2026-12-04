@@ -164,6 +164,16 @@ def get_search_config(db: DatabaseContext) -> SearchConfig:
     return search_config_cache.get(engine.connect)
 
 
+# No real key contains these. Postgres refuses NUL in a string literal, so
+# such a key would otherwise fail the request with a 500 instead of an
+# invalid-key error.
+_KEY_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def is_plausible_api_key(apikey: str) -> bool:
+    return not _KEY_CONTROL_CHARS.search(apikey)
+
+
 def check_app_api_key_cache_key(config, db, application_apikey):
     # The API key alone: `db` is the same database every time and is not
     # hashable. It also means every caller shares one entry whatever it passes
@@ -175,6 +185,8 @@ def check_app_api_key_cache_key(config, db, application_apikey):
 def check_app_api_key(
     config: "Config", db: DatabaseContext, application_apikey: str
 ) -> int | None:
+    if not is_plausible_api_key(application_apikey):
+        return None
     app_db = db.get_app_db(read_only=True)
     application_id = lookup_application_id_by_apikey(
         app_db, application_apikey, only_active=True
@@ -191,6 +203,8 @@ def check_user_api_key(
     user_apikey: str,
     redis: Redis | None = None,
 ) -> UserKey | None:
+    if not is_plausible_api_key(user_apikey):
+        return None
     try:
         return user_api_key_cache[user_apikey]
     except KeyError:

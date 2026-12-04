@@ -1579,3 +1579,44 @@ def test_the_internal_api_client_is_accepted_by_the_internal_handler(ctx):
     handler = CreateAccountHandler(ctx)
     body = json.loads(handler.handle(Request(replayed.get_environ())).data)
     assert body["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "handler_class, values, code",
+    [
+        (LookupHandler, {"client": "app1\x00key"}, errors.ERROR_INVALID_APIKEY),
+        (LookupHandler, {"client": "app1key\n"}, errors.ERROR_INVALID_APIKEY),
+        (
+            LookupHandler,
+            {"client": "app1key", "user": "user1\x00key"},
+            errors.ERROR_INVALID_USER_APIKEY,
+        ),
+        (
+            UserLookupHandler,
+            {"client": "app1key", "user": "user1\x00key"},
+            errors.ERROR_INVALID_USER_APIKEY,
+        ),
+    ],
+)
+def test_api_key_with_control_characters_is_invalid(handler_class, values, code):
+    # type: (Any, Dict[str, str], int) -> None
+    """Postgres refuses NUL in a string literal; without the check the
+    lookup raised and the client got a 500."""
+
+    @with_script_context
+    def check(ctx):
+        # type: (ScriptContext) -> None
+        data = dict(
+            {
+                "format": "json",
+                "duration": str(TEST_1_LENGTH),
+                "fingerprint": TEST_1_FP,
+            },
+            **values,
+        )
+        builder = EnvironBuilder(method="POST", data=data)
+        resp = handler_class(ctx).handle(Request(builder.get_environ()))
+        assert resp.status_code == 400, resp.data
+        assert json.loads(resp.data)["error"]["code"] == code
+
+    check()

@@ -15,7 +15,7 @@ from werkzeug.datastructures import MultiDict
 from acoustid import const
 from acoustid import tables as schema
 from acoustid.api import errors
-from acoustid.api.v2 import APIHandler, APIHandlerParams
+from acoustid.api.v2 import APIHandler, APIHandlerParams, is_plausible_api_key
 from acoustid.data.account import (
     count_pending_link_requests,
     create_user_key_link_request,
@@ -332,7 +332,11 @@ class UserLookupHandlerParams(APIHandlerParams):
         account_apikey = values.get("user")
         if not account_apikey:
             raise errors.MissingParameterError("user")
-        self.account_id = lookup_account_id_by_apikey(db.get_app_db(), account_apikey)
+        self.account_id = None
+        if is_plausible_api_key(account_apikey):
+            self.account_id = lookup_account_id_by_apikey(
+                db.get_app_db(), account_apikey
+            )
         if not self.account_id:
             raise errors.InvalidUserAPIKeyError()
         self.account_apikey = account_apikey
