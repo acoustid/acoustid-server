@@ -504,9 +504,12 @@ class APIHandler(Handler):
                     self.ctx.db.session.close()
                     application_id = getattr(params, "application_id", None)
                     if self.ctx.statsd is not None:
+                        # The format without a jsonp callback name, so one
+                        # of json, jsonp and xml.
+                        format_name = params.format.partition(":")[0]
                         self.ctx.statsd.incr(
-                            "api.requests_total,app={},request={}".format(
-                                application_id, request_type
+                            "api.requests_total,app={},request={},format={}".format(
+                                application_id, request_type, format_name
                             )
                         )
                     if not self._is_cluster_request(req):
