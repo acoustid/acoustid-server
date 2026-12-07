@@ -14,6 +14,7 @@ from tests import TEST_1_FP, TEST_1_LENGTH, with_script_context
 
 V2_LOOKUP = {
     "client": "app1key",
+    "user": "user1key",
     "duration": str(TEST_1_LENGTH),
     "fingerprint": TEST_1_FP,
 }
@@ -35,6 +36,7 @@ V2_LOOKUP = {
             v1.LookupHandler,
             {
                 "client": "app1key",
+                "user": "user1key",
                 "length": str(TEST_1_LENGTH),
                 "fingerprint": TEST_1_FP,
             },
