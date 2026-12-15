@@ -377,6 +377,7 @@ submission_result = Table(
     Column("mbid", UUID),
     Column("puid", UUID),
     Column("foreignid", String),
+    Index("submission_result_idx_fingerprint_id", "fingerprint_id"),
     info={"bind_key": "ingest"},
 )
 
