@@ -70,6 +70,9 @@ account = Table(
     # a pending change is in account_email_confirmation until then.
     Column("email", String),
     Column("email_verified", DateTime(timezone=True)),
+    # Set by hand by an admin. Shown to the account on its account page, as
+    # plain text, until an admin clears it.
+    Column("admin_message", Text),
     Index("account_idx_mbuser", "mbuser", unique=True),
     Index("account_idx_apikey", "apikey", unique=True),
     # A verified address names exactly one account.
@@ -232,6 +235,15 @@ application = Table(
     # installs would let one of them spend the whole budget from one address.
     Column(
         "ip_rate_limit_exempt",
+        Boolean,
+        default=False,
+        server_default=sql.false(),
+        nullable=False,
+    ),
+    # Set by hand to stop accepting submissions made with this application's
+    # key. Its lookups are not affected.
+    Column(
+        "submissions_disabled",
         Boolean,
         default=False,
         server_default=sql.false(),

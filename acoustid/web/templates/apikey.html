@@ -19,6 +19,13 @@
     </div>
   </div>
 
+  {% if user.admin_message %}
+  <div class="admin-message" role="alert">
+    <h2>Message from AcoustID</h2>
+    <p>{{ user.admin_message }}</p>
+  </div>
+  {% endif %}
+
   {% if notice %}<div class="notice"><p>{{ notice }}</p></div>{% endif %}
 
   {# Not while the site-wide sponsor banner is up, which asks the same. #}

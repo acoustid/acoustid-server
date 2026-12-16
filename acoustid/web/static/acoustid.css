@@ -493,6 +493,9 @@ textarea.form-control { min-height: 6em; }
 .auth-aside p { margin: 0; }
 .alert { border-left: 3px solid var(--bad); background: #f9ecec; padding: 10px 14px; margin-bottom: 18px; color: var(--ink); }
 .alert p { margin: 0; }
+.admin-message { border-left: 3px solid var(--warn); background: #fff4e0; padding: 10px 14px; margin-bottom: 18px; color: var(--ink); }
+.admin-message h2 { font-size: 16px; margin: 0 0 4px; }
+.admin-message p { margin: 0; white-space: pre-line; }
 .notice { border-left: 3px solid var(--good); background: #eaf4ed; padding: 10px 14px; margin-bottom: 18px; color: var(--ink); }
 .notice p { margin: 0; }
 .email-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
