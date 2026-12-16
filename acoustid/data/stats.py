@@ -175,7 +175,8 @@ def lookup_fingerprint_hash(fingerprint: list[int], duration: int) -> str:
     """The decoded fingerprint and the duration, so the same audio counts once
     however the client encoded it."""
     h = hashlib.blake2b(digest_size=16)
-    h.update(struct.pack("<I", duration & 0xFFFFFFFF))
+    # As text, so any duration the parser accepts stays distinct.
+    h.update(b"%d:" % duration)
     h.update(
         struct.pack("<%dI" % len(fingerprint), *(x & 0xFFFFFFFF for x in fingerprint))
     )

@@ -25,6 +25,8 @@ def test_hash_depends_on_the_decoded_values_and_the_duration() -> None:
         [1, 2**32 - 2, 3], 200
     )
     assert lookup_fingerprint_hash(fp, 200) != lookup_fingerprint_hash(fp, 201)
+    assert lookup_fingerprint_hash(fp, 200) != lookup_fingerprint_hash(fp, 2**32 + 200)
+    assert lookup_fingerprint_hash(fp, -1) != lookup_fingerprint_hash(fp, 2**32 - 1)
     assert lookup_fingerprint_hash(fp, 200) != lookup_fingerprint_hash([1, -2], 200)
     assert len(lookup_fingerprint_hash(fp, 200)) == 32
 
