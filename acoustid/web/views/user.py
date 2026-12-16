@@ -787,7 +787,12 @@ def render_account_page(
         mb_error=pop_musicbrainz_error(),
         csrf_token=account_csrf_token(),
     )
-    return make_response(body, status)
+    response = make_response(body, status)
+    # It shows the API key and any admin message: not for the browser's
+    # history cache, where the next person on a shared browser could go Back
+    # to it after sign-out.
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @user_page.route("/api-key")

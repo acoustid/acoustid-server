@@ -48,6 +48,7 @@ def test_message_is_shown_escaped_on_the_account_page(
     assert 'class="admin-message"' in rv.text
     assert "Please get in touch &lt;b&gt;soon&lt;/b&gt; &amp; thanks" in rv.text
     assert "<b>soon</b>" not in rv.text
+    assert rv.headers["Cache-Control"] == "no-store"
 
 
 def test_no_message_no_notice(app: Flask, client: FlaskClient) -> None:
