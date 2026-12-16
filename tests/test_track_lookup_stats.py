@@ -323,8 +323,9 @@ def test_lookup_counts_the_top_result_per_caller(ctx: ScriptContext) -> None:
 def test_lookup_sends_its_counters_in_one_round_trip(ctx: ScriptContext) -> None:
     """A batch of three matched fingerprints (the unsuffixed one from
     lookup(), .0 and .1) counts the user agent once and each fingerprint
-    twice, per application and per track, each increment with an EXPIRE. All
-    fourteen go to redis together, none on their own."""
+    twice, per application and per track, each increment with an EXPIRE, and
+    adds each fingerprint to the day and the hour unique-fingerprint count.
+    All twenty go to redis together, none on their own."""
     clear_redis(ctx)
     ctx.config.stats.track_lookups = True
     ctx.config.stats.user_agents = True
@@ -362,7 +363,7 @@ def test_lookup_sends_its_counters_in_one_round_trip(ctx: ScriptContext) -> None
     stats_prefixes = ("EXPIRE lookups:", "EXPIRE ua:", "EXPIRE track_caller_lookups:")
     assert not [c for c in direct if c.startswith(stats_prefixes)]
     assert len(sent) == 1
-    assert sorted(sent[0]) == ["EXPIRE"] * 7 + ["HINCRBY"] * 7
+    assert sorted(sent[0]) == ["EXPIRE"] * 7 + ["HINCRBY"] * 7 + ["PFADD"] * 6
     assert list(caller_counts(ctx, 1).values()) == [b"3"]
 
 
