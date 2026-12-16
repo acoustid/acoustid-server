@@ -58,6 +58,7 @@ from acoustid.data.meta import fix_meta, lookup_meta
 from acoustid.data.musicbrainz import lookup_metadata
 from acoustid.data.search_config import SearchConfig, SearchConfigCache
 from acoustid.data.stats import (
+    count_unique_lookup_fingerprint,
     flush_stats_counters,
     lookup_caller_id,
     update_lookup_counter,
@@ -1172,6 +1173,7 @@ class LookupHandler(APIHandler):
                 else:
                     matches = []
             elif isinstance(p, FingerprintLookupQuery):
+                count_unique_lookup_fingerprint(counters, p.fingerprint, p.duration)
                 searcher = FingerprintSearcher(
                     db=self.ctx.db.get_fingerprint_db(read_only=True),
                     index_pool=self.ctx.index,
