@@ -34,6 +34,8 @@ class ApplicationPolicy(NamedTuple):
     # Whether it is exempt from the per-IP limit, for an application that
     # relays its users' traffic through its own servers.
     ip_rate_limit_exempt: bool = False
+    # Whether submissions with its key are refused.
+    submissions_disabled: bool = False
 
 
 def lookup_application_policy(conn: AppDB, application_id: int) -> ApplicationPolicy:
@@ -52,6 +54,7 @@ def lookup_application_policy(conn: AppDB, application_id: int) -> ApplicationPo
         table.c.requires_user_key,
         table.c.rate_limit,
         table.c.ip_rate_limit_exempt,
+        table.c.submissions_disabled,
     ).where(table.c.id == application_id)
     row = conn.execute(query).one_or_none()
     if row is None:
@@ -62,6 +65,7 @@ def lookup_application_policy(conn: AppDB, application_id: int) -> ApplicationPo
         ),
         rate_limit=row.rate_limit,
         ip_rate_limit_exempt=bool(row.ip_rate_limit_exempt),
+        submissions_disabled=bool(row.submissions_disabled),
     )
 
 

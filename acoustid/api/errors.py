@@ -149,6 +149,17 @@ class NotAllowedError(WebServiceError):
         WebServiceError.__init__(self, ERROR_NOT_ALLOWED, message)
 
 
+class SubmissionsNotAcceptedError(WebServiceError):
+    status = 403
+
+    def __init__(self) -> None:
+        message = (
+            "submissions from this application are not accepted, "
+            "contact us at https://acoustid.org/contact"
+        )
+        WebServiceError.__init__(self, ERROR_NOT_ALLOWED, message)
+
+
 class ServiceUnavailable(WebServiceError):
     status = 503
 

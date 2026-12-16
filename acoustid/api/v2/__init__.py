@@ -306,6 +306,8 @@ class APIHandlerParams(object):
         # Set by _parse_client. True unless the application is exempt from
         # carrying a user key on lookups.
         self.application_requires_user_key = True
+        # Set by _parse_client.
+        self.application_submissions_disabled = False
 
     def _parse_client(self, values, db):
         application_apikey = values.get("client")
@@ -315,9 +317,9 @@ class APIHandlerParams(object):
         if not self.application_id:
             logger.warning("Invalid API key %s", application_apikey)
             raise errors.InvalidAPIKeyError()
-        self.application_requires_user_key = application_policy(
-            self.config, db, self.application_id
-        ).requires_user_key
+        policy = application_policy(self.config, db, self.application_id)
+        self.application_requires_user_key = policy.requires_user_key
+        self.application_submissions_disabled = policy.submissions_disabled
         self.application_version = values.get("clientversion")
 
     def _parse_user(
@@ -1325,6 +1327,10 @@ class SubmitHandlerParams(APIHandlerParams):
         # type: (MultiDict, DatabaseContext) -> None
         super(SubmitHandlerParams, self).parse(values, db)
         self._parse_client(values, db)
+        # Before anything else is parsed, so nothing about the submission is
+        # stored. The policy is cached, so this takes effect within a minute.
+        if self.application_submissions_disabled:
+            raise errors.SubmissionsNotAcceptedError()
         self._parse_user(values, db)
         self.wait = values.get("wait", type=int, default=0)
         self.submissions = []  # type: List[Dict[str, Any]]
