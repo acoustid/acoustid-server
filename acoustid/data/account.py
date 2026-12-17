@@ -147,6 +147,16 @@ def lookup_user_api_key(conn: AppDB, apikey: str) -> UserKey | None:
                 key.c.application_id,
                 sql.case(
                     (key.c.revoked.is_not(None), USER_KEY_REVOKED),
+                    # Checked here as well as revoked by delete_account, so a
+                    # key approved while the account was being deleted is
+                    # refused all the same.
+                    (
+                        sql.exists().where(
+                            account.c.id == key.c.account_id,
+                            account.c.deleted.is_not(None),
+                        ),
+                        USER_KEY_REVOKED,
+                    ),
                     (key.c.declined.is_not(None), USER_KEY_DECLINED),
                     (
                         sql.func.coalesce(
@@ -353,17 +363,19 @@ def cache_user_key(
     )
 
 
-def refresh_cached_user_key(redis: Redis, conn: AppDB, apikey: str) -> None:
+def refresh_cached_user_key(redis: Redis, conn: AppDB, apikey: str) -> bool:
     """Overwrite the cached state of a key that has just changed. Call after
     committing, with a connection to the primary.
 
-    A failure is logged rather than raised: the change is already committed,
-    and the stale entry expires within USER_KEY_CACHE_TTL.
+    A failure is logged and returns False rather than raising: the change is
+    already committed, and the stale entry expires within USER_KEY_CACHE_TTL.
     """
     try:
         cache_user_key(redis, apikey, lookup_user_api_key(conn, apikey), replace=True)
     except Exception:
         logger.error("Failed to update cached user key", exc_info=True)
+        return False
+    return True
 
 
 def get_pending_link_request(conn: AppDB, code: str) -> dict[str, Any] | None:

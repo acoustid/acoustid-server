@@ -7,7 +7,11 @@ from sqlalchemy import sql
 
 from acoustid import tables as schema
 from acoustid.cron import run_cron
-from acoustid.data.account import delete_account, refresh_cached_user_key
+from acoustid.data.account import (
+    USER_KEY_CACHE_TTL,
+    delete_account,
+    refresh_cached_user_key,
+)
 from acoustid.export import run_export, run_generate_indexes
 from acoustid.future.fpindex.feed import DEFAULT_PORT, run_feed_app
 from acoustid.script import Script
@@ -368,13 +372,21 @@ def account_delete_cmd(config: str, yes: bool, account_id: int) -> None:
         deletion = delete_account(app_db, ctx.db.get_stats_db(), account_id)
         assert deletion is not None
         ctx.db.session.commit()
-        for apikey in deletion.revoked_user_keys:
+        refreshed = [
             refresh_cached_user_key(ctx.redis, ctx.db.get_app_db(), apikey)
+            for apikey in deletion.revoked_user_keys
+        ]
         click.echo(
             f"Deleted account {account_id}. Deactivated applications: "
-            f"{deletion.deactivated_application_ids or 'none'}. "
-            "The API notices within a minute."
+            f"{deletion.deactivated_application_ids or 'none'}."
         )
+        if all(refreshed):
+            click.echo("The API notices within a minute.")
+        else:
+            click.echo(
+                "Could not update the key cache in redis, so its keys may "
+                f"keep working for up to {USER_KEY_CACHE_TTL // 60 + 1} minutes."
+            )
 
 
 @cli.command("shell")

@@ -21,6 +21,15 @@ def lookup_application_id_by_apikey(
     )
     if only_active:
         query = query.where(schema.application.c.active.is_(True))
+        # Also checked here, not only set inactive by delete_account, so an
+        # application made or re-enabled during the deletion is refused too.
+        owner = schema.account
+        query = query.where(
+            ~sql.exists().where(
+                owner.c.id == schema.application.c.account_id,
+                owner.c.deleted.is_not(None),
+            )
+        )
     return conn.execute(query).scalar()
 
 

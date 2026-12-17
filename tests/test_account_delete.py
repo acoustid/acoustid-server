@@ -20,7 +20,9 @@ from acoustid.cli import cli
 from acoustid.data.account import (
     DELETED_ACCOUNT_NAME,
     USER_KEY_CACHE_PREFIX,
+    USER_KEY_REVOKED,
     delete_account,
+    lookup_user_api_key,
 )
 from acoustid.data.application import update_application_status
 from acoustid.script import ScriptContext
@@ -254,3 +256,27 @@ def test_deleted_account_is_signed_out(web_app: Flask) -> None:
     assert "/login" in rv.headers["Location"]
     with client.session_transaction() as flask_session:
         assert "id" not in flask_session
+
+
+@with_script_context
+def test_keys_bound_during_the_deletion_are_refused(ctx: ScriptContext) -> None:
+    """A link approved, or an application made, while the account was being
+    deleted escapes the cleanup, so the API checks the owner as well."""
+    app_db = ctx.db.get_app_db()
+    delete_account(app_db, ctx.db.get_stats_db(), ACCOUNT_ID)
+    # As if each committed just after the deletion did.
+    prepare_database(
+        app_db,
+        "INSERT INTO account_application_key (apikey, application_id, account_id,"
+        " link_expires, approved) VALUES ('latekey', 2, 1, now(), now());"
+        "INSERT INTO application (name, apikey, version, account_id)"
+        " VALUES ('Late', 'lateappkey', '0.1', 1);",
+    )
+    ctx.db.session.commit()
+
+    key = lookup_user_api_key(ctx.db.get_app_db(), "latekey")
+    assert key is not None and key.state == USER_KEY_REVOKED
+    app_api_key_cache.clear()
+    assert check_app_api_key(ctx.config, ctx.db, "lateappkey") is None
+    # Another account's keys are unaffected.
+    assert check_app_api_key(ctx.config, ctx.db, "app2key") == 2
