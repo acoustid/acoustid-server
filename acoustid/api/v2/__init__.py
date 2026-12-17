@@ -1123,13 +1123,12 @@ class LookupHandler(APIHandler):
 
     def _search_cache(self, statsd: Any) -> SearchCache | None:
         cfg = self.ctx.config.search_cache
-        redis = getattr(self.ctx, "search_cache_redis", None)
-        if not cfg.enabled or redis is None:
+        if not cfg.enabled or self.ctx.redis is None:
             return None
         # Per request, so a ramp-up share applies to lookups, not fingerprints.
         if cfg.sample_percent < 100 and random.random() * 100 >= cfg.sample_percent:
             return None
-        return SearchCache(redis, cfg.ttl, cfg.negative_ttl, statsd)
+        return SearchCache(self.ctx.redis, cfg.ttl, cfg.negative_ttl, statsd)
 
     def _lookup(
         self, params: "LookupHandlerParams", counters: Redis | None

@@ -75,8 +75,6 @@ ttl=3600
 negative_ttl=600
 ; share of lookup requests that use the cache, 0-100
 sample_percent=100
-; socket timeout in seconds for the cache's redis connection
-timeout=0.05
 
 [sentry]
 dsn=

@@ -199,21 +199,19 @@ def delete_test_fingerprints(ctx: ScriptContext) -> None:
 
 
 class enabled_cache:
-    def __init__(self, ctx: ScriptContext, redis: Any = None) -> None:
+    def __init__(self, ctx: ScriptContext) -> None:
         self.ctx = ctx
-        self.redis = redis if redis is not None else ctx.redis
 
     def __enter__(self) -> None:
         cfg = self.ctx.config.search_cache
-        self.saved = (cfg.enabled, cfg.sample_percent, self.ctx.search_cache_redis)
+        self.saved = (cfg.enabled, cfg.sample_percent)
         cfg.enabled = True
         cfg.sample_percent = 100
-        self.ctx.search_cache_redis = self.redis
         clear_cache_keys(self.ctx)
 
     def __exit__(self, *args: Any) -> None:
         cfg = self.ctx.config.search_cache
-        cfg.enabled, cfg.sample_percent, self.ctx.search_cache_redis = self.saved
+        cfg.enabled, cfg.sample_percent = self.saved
         clear_cache_keys(self.ctx)
 
 
@@ -264,7 +262,11 @@ def test_no_match_is_cached_for_the_negative_ttl(ctx: ScriptContext) -> None:
 @with_script_context
 def test_broken_redis_does_not_fail_the_lookup(ctx: ScriptContext) -> None:
     broken = FakeRedis(RedisConnectionError("refused"))
-    with enabled_cache(ctx, broken):
+
+    def broken_cache(redis: Any, *args: Any) -> SearchCache:
+        return SearchCache(cast(Any, broken), *args)
+
+    with enabled_cache(ctx), mock.patch("acoustid.api.v2.SearchCache", broken_cache):
         insert_test_fingerprint(ctx)
         assert lookup(ctx)["results"] == EXPECTED
         assert broken.gets == 1
@@ -289,7 +291,6 @@ def test_degraded_search_is_not_cached(ctx: ScriptContext) -> None:
 @with_script_context
 def test_disabled_by_default(ctx: ScriptContext) -> None:
     assert not ctx.config.search_cache.enabled
-    assert ctx.search_cache_redis is None
     clear_cache_keys(ctx)
     insert_test_fingerprint(ctx)
     assert lookup(ctx)["results"] == EXPECTED

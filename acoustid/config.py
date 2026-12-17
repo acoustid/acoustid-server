@@ -694,9 +694,6 @@ class SearchCacheConfig(BaseConfig):
         # Share of lookup requests, 0-100, that use the cache, for ramping up
         # without a deployment.
         self.sample_percent = 100.0
-        # Socket timeout in seconds for the cache's own redis connection, so
-        # a slow redis costs a lookup at most this much before it searches.
-        self.timeout = 0.05
 
     def read_section(self, parser: RawConfigParser, section: str) -> None:
         if parser.has_option(section, "enabled"):
@@ -707,8 +704,6 @@ class SearchCacheConfig(BaseConfig):
             self.negative_ttl = parser.getint(section, "negative_ttl")
         if parser.has_option(section, "sample_percent"):
             self.sample_percent = parser.getfloat(section, "sample_percent")
-        if parser.has_option(section, "timeout"):
-            self.timeout = parser.getfloat(section, "timeout")
 
     def read_env(self, prefix: str) -> None:
         read_env_item(
@@ -724,7 +719,6 @@ class SearchCacheConfig(BaseConfig):
             prefix + "SEARCH_CACHE_SAMPLE_PERCENT",
             convert=float,
         )
-        read_env_item(self, "timeout", prefix + "SEARCH_CACHE_TIMEOUT", convert=float)
 
 
 class MailConfig(BaseConfig):
