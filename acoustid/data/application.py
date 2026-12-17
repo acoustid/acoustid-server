@@ -144,6 +144,14 @@ def update_application_status(
     reset_rate_limit: bool = False,
 ) -> int:
     data: dict[str, Any] = {"active": active}
+    if active:
+        # Never back on for a deleted account's application, whatever the
+        # hourly key sync thinks.
+        owner = schema.account
+        data["active"] = ~sql.exists().where(
+            owner.c.id == schema.application.c.account_id,
+            owner.c.deleted.is_not(None),
+        )
     # Each left alone when not given, rather than defaulted. The caller that
     # drives this is acoustid.biz's hourly key sync, which has always sent
     # only `active`; defaulting here would have every one of those runs

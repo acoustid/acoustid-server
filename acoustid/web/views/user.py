@@ -467,7 +467,7 @@ def finish_musicbrainz_link(state: dict[str, Any], mb_user_name: str) -> Respons
             % (state["link"], account_id),
         )
     user = db.session.get(Account, account_id)
-    if user is None:
+    if user is None or user.deleted is not None:
         raise LoginError(
             "Please sign in and try again.",
             "MusicBrainz link was started for account %r, which is gone"

@@ -16,8 +16,11 @@ def require_user():
     if account_id is None:
         return abort(redirect(url_for("user.login", return_url=request.url)))
     account = db.session.query(Account).get(account_id)
-    if account is None:
-        logger.warning("invalid account ID found in session: %r", account_id)
+    if account is None or account.deleted is not None:
+        # Sessions are cookies and cannot be revoked, so a deleted account's
+        # session ends here, the next time it is used.
+        if account is None:
+            logger.warning("invalid account ID found in session: %r", account_id)
         del session["id"]
         return abort(redirect(url_for("user.login", return_url=request.url)))
     g.user = account
