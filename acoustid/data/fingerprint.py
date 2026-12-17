@@ -70,6 +70,10 @@ class FingerprintSearcher(object):
         self.max_offset = const.TRACK_MAX_OFFSET
         self.fast = fast
         self.timeout = timeout
+        # Set when the last search answered "no match" because something
+        # failed or timed out, so the result is not a real answer and must
+        # not be cached.
+        self.degraded = False
 
     def _count_masked_error(self, exc: BaseException) -> None:
         if self.statsd is None:
@@ -189,6 +193,7 @@ class FingerprintSearcher(object):
                 # retries lost database connections, a failover is more likely
                 # to arrive as a timeout than as a 5xx.
                 self._count_masked_error(exc)
+                self.degraded = True
                 return []
             raise
 
@@ -211,6 +216,7 @@ class FingerprintSearcher(object):
             results = self.db.execute(query)
         except OperationalError as ex:
             if "canceling statement due to statement timeout" in str(ex):
+                self.degraded = True
                 return []
             raise
 
@@ -259,6 +265,7 @@ class FingerprintSearcher(object):
                         # In fast mode we carry on without the index, so this is
                         # a degraded search rather than a failed one.
                         logger.warning("Index search error", exc_info=True)
+                        self.degraded = True
         else:
             max_indexed_fingerprint_id = 0
 
@@ -285,6 +292,7 @@ class FingerprintSearcher(object):
             results = self.db.execute(query)
         except OperationalError as ex:
             if "canceling statement due to statement timeout" in str(ex):
+                self.degraded = True
                 return []
             raise
 
@@ -294,6 +302,7 @@ class FingerprintSearcher(object):
     def search(
         self, fp: List[int], length: int, max_results: Optional[int] = None
     ) -> List[FingerprintMatch]:
+        self.degraded = False
         if self.fpstore is not None and not SEARCH_ONLY_IN_DATABASE:
             return self._search_via_fpstore(fp, length, max_results)
         else:

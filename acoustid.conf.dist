@@ -67,6 +67,15 @@ user_agents=true
 ; per-track daily lookup counts per caller
 track_lookups=false
 
+[search_cache]
+; cache fingerprint search results in redis (not metadata)
+enabled=false
+; seconds to keep a search that found something / found nothing
+ttl=3600
+negative_ttl=600
+; share of lookup requests that use the cache, 0-100
+sample_percent=100
+
 [sentry]
 dsn=
 traces_sample_rate=0.0
