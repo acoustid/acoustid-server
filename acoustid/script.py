@@ -133,13 +133,19 @@ class Script(object):
             options: Dict[str, Any] = dict(
                 socket_timeout=cfg.timeout,
                 socket_connect_timeout=cfg.timeout,
-                # The sentinel passes its own retry policy on otherwise.
                 retry=None,
             )
             if self.config.redis.sentinel:
-                assert self.redis_sentinel is not None
-                self._search_cache_redis = self.redis_sentinel.master_for(
-                    self.config.redis.cluster, **options
+                # Its own sentinel manager too: Sentinel copies the socket_*
+                # options to its discovery connections, so finding the master
+                # is held to the same timeout as the cache commands.
+                sentinel = RedisSentinel(
+                    [(self.config.redis.host, self.config.redis.port)],
+                    password=self.config.redis.password,
+                    **options,
+                )
+                self._search_cache_redis = sentinel.master_for(
+                    self.config.redis.cluster
                 )
             else:
                 self._search_cache_redis = Redis(
