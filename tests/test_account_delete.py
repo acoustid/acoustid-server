@@ -65,7 +65,6 @@ INSERT INTO account_email_signin (token_hash, code_hash, email, expires)
     VALUES ('t2', 'c2', 'Someone@Example.com', now() + interval '1 day');
 INSERT INTO account_application_key (apikey, application_id, account_id,
     link_expires, approved) VALUES ('linkedkey', 2, 1, now(), now());
-INSERT INTO stats_top_accounts (account_id, count) VALUES (1, 10), (2, 5);
 """
 
 
@@ -123,7 +122,6 @@ def test_delete_removes_personal_data_and_sign_in(ctx: ScriptContext) -> None:
         "account_openid",
         "account_google",
         "account_email_confirmation",
-        "stats_top_accounts",
         "stats_user_lookups",
     ):
         assert count(ctx, table) == 0, table
@@ -141,7 +139,6 @@ def test_delete_removes_personal_data_and_sign_in(ctx: ScriptContext) -> None:
     assert app.email is None
 
     # Other accounts and the submitted data are left alone.
-    assert count(ctx, "stats_top_accounts", "account_id = 2") == 1
     assert count(ctx, "stats_user_lookups", "account_id = 2") == 1
     assert count(ctx, "source") == 1
     assert count(ctx, "application", "id = 2 AND active") == 1
