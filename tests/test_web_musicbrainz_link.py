@@ -31,7 +31,7 @@ def app(config_file: str) -> Iterator[Flask]:
         ctx.db.get_app_db().execute(
             schema.account.update()
             .where(schema.account.c.id.in_([ACCOUNT_ID, OTHER_ACCOUNT_ID]))
-            .values(mbuser=None, email=None, email_verified=None)
+            .values(mbuser=None, email=None, email_verified=None, deleted=None)
         )
         ctx.db.session.commit()
 
@@ -307,3 +307,26 @@ def test_link_does_not_replace_a_link_made_meanwhile(
     assert get_mbuser(app, ACCOUNT_ID) == first
     rv = client.get("/api-key")
     assert "already linked to a different MusicBrainz account" in rv.text
+
+
+def test_link_does_not_restore_an_account_deleted_meanwhile(
+    app: Flask, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleted between the callback's checks and its write: the MusicBrainz
+    user must not come back onto the deleted account."""
+    name = mb_name()
+    stub_musicbrainz(monkeypatch, name)
+    query = start_link(client)
+    from acoustid.web.views import user as user_views
+
+    original = user_views.link_musicbrainz_account
+
+    def link_after_deletion(user: Any, mb_user_name: str) -> None:
+        set_account(app, ACCOUNT_ID, deleted=sql.func.now())
+        original(user, mb_user_name)
+
+    monkeypatch.setattr(user_views, "link_musicbrainz_account", link_after_deletion)
+
+    come_back(client, query)
+
+    assert get_mbuser(app, ACCOUNT_ID) is None

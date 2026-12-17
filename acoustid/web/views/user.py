@@ -433,9 +433,14 @@ def link_musicbrainz_account(user: Account, mb_user_name: str) -> None:
     # Only onto an account that still has no link: two callbacks for the same
     # account, each with a different MusicBrainz user, would otherwise both
     # pass the checks above and the second would silently replace the first.
+    # Nor onto an account deleted since the callback started.
     stmt = (
         sql.update(Account)
-        .where(Account.id == user.id, Account.mbuser.is_(None))
+        .where(
+            Account.id == user.id,
+            Account.mbuser.is_(None),
+            Account.deleted.is_(None),
+        )
         .values(mbuser=mb_user_name)
         .execution_options(synchronize_session=False)
     )
