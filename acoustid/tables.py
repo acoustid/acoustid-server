@@ -497,15 +497,6 @@ stats_ua_lookups = Table(
     info={"bind_key": "stats"},
 )
 
-stats_top_accounts = Table(
-    "stats_top_accounts",
-    metadata,
-    Column("id", Integer, primary_key=True),
-    Column("account_id", Integer, ForeignKey("account.id"), nullable=False),
-    Column("count", Integer, nullable=False),
-    info={"bind_key": "app"},
-)
-
 meta = Table(
     "meta",
     metadata,

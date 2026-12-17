@@ -528,9 +528,6 @@ def delete_account(
         app_db.execute(
             signin.delete().where(sql.func.lower(signin.c.email) == row.email.lower())
         )
-    top = schema.stats_top_accounts
-    app_db.execute(top.delete().where(top.c.account_id == account_id))
-
     revoked = [row.apikey] + revoke_all_user_application_keys(app_db, account_id)
 
     application = schema.application
