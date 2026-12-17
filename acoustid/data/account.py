@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from acoustid import const
 from acoustid import tables as schema
-from acoustid.db import AppDB
+from acoustid.db import AppDB, StatsDB
 from acoustid.utils import generate_api_key
 
 logger = logging.getLogger(__name__)
@@ -147,6 +147,16 @@ def lookup_user_api_key(conn: AppDB, apikey: str) -> UserKey | None:
                 key.c.application_id,
                 sql.case(
                     (key.c.revoked.is_not(None), USER_KEY_REVOKED),
+                    # Checked here as well as revoked by delete_account, so a
+                    # key approved while the account was being deleted is
+                    # refused all the same.
+                    (
+                        sql.exists().where(
+                            account.c.id == key.c.account_id,
+                            account.c.deleted.is_not(None),
+                        ),
+                        USER_KEY_REVOKED,
+                    ),
                     (key.c.declined.is_not(None), USER_KEY_DECLINED),
                     (
                         sql.func.coalesce(
@@ -353,17 +363,19 @@ def cache_user_key(
     )
 
 
-def refresh_cached_user_key(redis: Redis, conn: AppDB, apikey: str) -> None:
+def refresh_cached_user_key(redis: Redis, conn: AppDB, apikey: str) -> bool:
     """Overwrite the cached state of a key that has just changed. Call after
     committing, with a connection to the primary.
 
-    A failure is logged rather than raised: the change is already committed,
-    and the stale entry expires within USER_KEY_CACHE_TTL.
+    A failure is logged and returns False rather than raising: the change is
+    already committed, and the stale entry expires within USER_KEY_CACHE_TTL.
     """
     try:
         cache_user_key(redis, apikey, lookup_user_api_key(conn, apikey), replace=True)
     except Exception:
         logger.error("Failed to update cached user key", exc_info=True)
+        return False
+    return True
 
 
 def get_pending_link_request(conn: AppDB, code: str) -> dict[str, Any] | None:
@@ -453,3 +465,87 @@ def delete_abandoned_link_requests(conn: AppDB) -> int:
         )
     )
     return conn.execute(stmt).rowcount
+
+
+DELETED_ACCOUNT_NAME = "Deleted account"
+
+
+class AccountDeletion(NamedTuple):
+    # User keys that stopped working, the account's own key among them. The
+    # caller refreshes their cache entries after committing.
+    revoked_user_keys: list[str]
+    deactivated_application_ids: list[int]
+
+
+def delete_account(
+    app_db: AppDB, stats_db: StatsDB, account_id: int
+) -> AccountDeletion | None:
+    """Delete an account on its owner's request. None if there is no such
+    account.
+
+    The row stays, since submissions, sources and applications point at it.
+    Everything personal goes: the name, email, MusicBrainz user, address and
+    every way to sign in. The account's own key is replaced and its linked
+    keys are revoked. Its applications are deactivated, which the API refuses,
+    and lose their contact email. What it submitted stays, tied to nothing
+    but the account id.
+
+    Running it again on a deleted account is harmless.
+    """
+    account = schema.account
+    row = app_db.execute(
+        sql.select(account.c.apikey, account.c.email)
+        .where(account.c.id == account_id)
+        .with_for_update()
+    ).fetchone()
+    if row is None:
+        return None
+
+    app_db.execute(
+        account.update()
+        .where(account.c.id == account_id)
+        .values(
+            name=DELETED_ACCOUNT_NAME,
+            apikey=generate_api_key(),
+            mbuser=None,
+            email=None,
+            email_verified=None,
+            created_from=None,
+            lastlogin=None,
+            application_version=None,
+            admin_message=None,
+            deleted=sql.func.coalesce(account.c.deleted, sql.func.now()),
+        )
+    )
+    for table in (
+        schema.account_openid,
+        schema.account_google,
+        schema.account_email_confirmation,
+    ):
+        app_db.execute(table.delete().where(table.c.account_id == account_id))
+    if row.email:
+        signin = schema.account_email_signin
+        app_db.execute(
+            signin.delete().where(sql.func.lower(signin.c.email) == row.email.lower())
+        )
+    top = schema.stats_top_accounts
+    app_db.execute(top.delete().where(top.c.account_id == account_id))
+
+    revoked = [row.apikey] + revoke_all_user_application_keys(app_db, account_id)
+
+    application = schema.application
+    deactivated = list(
+        app_db.execute(
+            application.update()
+            .where(application.c.account_id == account_id)
+            .values(active=False, email=None)
+            .returning(application.c.id)
+        ).scalars()
+    )
+
+    user_lookups = schema.stats_user_lookups
+    stats_db.execute(
+        user_lookups.delete().where(user_lookups.c.account_id == account_id)
+    )
+
+    return AccountDeletion(revoked, sorted(deactivated))

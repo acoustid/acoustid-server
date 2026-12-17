@@ -73,6 +73,9 @@ account = Table(
     # Set by hand by an admin. Shown to the account on its account page, as
     # plain text, until an admin clears it.
     Column("admin_message", Text),
+    # When the account was deleted. The row stays, since submissions and
+    # applications point at it, but everything personal is gone from it.
+    Column("deleted", DateTime(timezone=True)),
     Index("account_idx_mbuser", "mbuser", unique=True),
     Index("account_idx_apikey", "apikey", unique=True),
     # A verified address names exactly one account.

@@ -5,7 +5,13 @@ from typing import Optional
 import click
 from sqlalchemy import sql
 
+from acoustid import tables as schema
 from acoustid.cron import run_cron
+from acoustid.data.account import (
+    USER_KEY_CACHE_TTL,
+    delete_account,
+    refresh_cached_user_key,
+)
 from acoustid.export import run_export, run_generate_indexes
 from acoustid.future.fpindex.feed import DEFAULT_PORT, run_feed_app
 from acoustid.script import Script
@@ -317,6 +323,70 @@ def backfill_drop_cmd(config):
         drop_queue(ctx.db.get_ingest_db())
         ctx.db.session.commit()
     click.echo("dropped %s" % (PROGRESS_TABLE,))
+
+
+@cli.group()
+def account():
+    # type: () -> None
+    """Commands for managing accounts."""
+
+
+@account.command("delete")
+@click.option("-c", "--config", default="acoustid.conf", envvar="ACOUSTID_CONFIG")
+@click.option("--yes", is_flag=True, help="Delete without asking.")
+@click.argument("account_id", type=int)
+def account_delete_cmd(config: str, yes: bool, account_id: int) -> None:
+    """Delete an account on its owner's request.
+
+    Removes everything personal and every way to sign in, stops its API
+    keys and deactivates its applications. Its submissions stay. Running it
+    again on a deleted account is harmless.
+    """
+    script = Script(config)
+    script.setup_console_logging()
+    with script.context() as ctx:
+        app_db = ctx.db.get_app_db()
+        acc = schema.account
+        app = schema.application
+        row = app_db.execute(
+            sql.select(acc.c.name, acc.c.deleted).where(acc.c.id == account_id)
+        ).fetchone()
+        if row is None:
+            raise click.ClickException(f"No account {account_id}")
+        apps = app_db.execute(
+            sql.select(app.c.id, app.c.name, app.c.active)
+            .where(app.c.account_id == account_id)
+            .order_by(app.c.id)
+        ).fetchall()
+        click.echo(f"Account {account_id}: {row.name}")
+        if row.deleted is not None:
+            click.echo(f"Already deleted on {row.deleted}, deleting again.")
+        for a in apps:
+            state = "active" if a.active else "inactive"
+            click.echo(f"  application {a.id}: {a.name} ({state})")
+        if not yes:
+            click.confirm(
+                "Delete the account and deactivate its applications?", abort=True
+            )
+
+        deletion = delete_account(app_db, ctx.db.get_stats_db(), account_id)
+        assert deletion is not None
+        ctx.db.session.commit()
+        refreshed = [
+            refresh_cached_user_key(ctx.redis, ctx.db.get_app_db(), apikey)
+            for apikey in deletion.revoked_user_keys
+        ]
+        click.echo(
+            f"Deleted account {account_id}. Deactivated applications: "
+            f"{deletion.deactivated_application_ids or 'none'}."
+        )
+        if all(refreshed):
+            click.echo("The API notices within a minute.")
+        else:
+            click.echo(
+                "Could not update the key cache in redis, so its keys may "
+                f"keep working for up to {USER_KEY_CACHE_TTL // 60 + 1} minutes."
+            )
 
 
 @cli.command("shell")

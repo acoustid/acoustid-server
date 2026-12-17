@@ -433,9 +433,14 @@ def link_musicbrainz_account(user: Account, mb_user_name: str) -> None:
     # Only onto an account that still has no link: two callbacks for the same
     # account, each with a different MusicBrainz user, would otherwise both
     # pass the checks above and the second would silently replace the first.
+    # Nor onto an account deleted since the callback started.
     stmt = (
         sql.update(Account)
-        .where(Account.id == user.id, Account.mbuser.is_(None))
+        .where(
+            Account.id == user.id,
+            Account.mbuser.is_(None),
+            Account.deleted.is_(None),
+        )
         .values(mbuser=mb_user_name)
         .execution_options(synchronize_session=False)
     )
@@ -467,7 +472,7 @@ def finish_musicbrainz_link(state: dict[str, Any], mb_user_name: str) -> Respons
             % (state["link"], account_id),
         )
     user = db.session.get(Account, account_id)
-    if user is None:
+    if user is None or user.deleted is not None:
         raise LoginError(
             "Please sign in and try again.",
             "MusicBrainz link was started for account %r, which is gone"
