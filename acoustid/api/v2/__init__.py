@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import operator
+import random
 import re
 import time
 import uuid
@@ -56,6 +57,7 @@ from acoustid.data.fingerprint import (
 )
 from acoustid.data.meta import fix_meta, lookup_meta
 from acoustid.data.musicbrainz import lookup_metadata
+from acoustid.data.search_cache import SearchCache, search_cache_key
 from acoustid.data.search_config import SearchConfig, SearchConfigCache
 from acoustid.data.stats import (
     count_unique_lookup_fingerprint,
@@ -1119,6 +1121,16 @@ class LookupHandler(APIHandler):
         finally:
             flush_stats_counters(counters)
 
+    def _search_cache(self, statsd: Any) -> SearchCache | None:
+        cfg = self.ctx.config.search_cache
+        redis = getattr(self.ctx, "search_cache_redis", None)
+        if not cfg.enabled or redis is None:
+            return None
+        # Per request, so a ramp-up share applies to lookups, not fingerprints.
+        if cfg.sample_percent < 100 and random.random() * 100 >= cfg.sample_percent:
+            return None
+        return SearchCache(redis, cfg.ttl, cfg.negative_ttl, statsd)
+
     def _lookup(
         self, params: "LookupHandlerParams", counters: Redis | None
     ) -> Dict[str, Any]:
@@ -1157,6 +1169,8 @@ class LookupHandler(APIHandler):
         if num_track_queries > MAX_TRACK_QUERIES_PER_REQUEST:
             raise errors.RequestTooLargeError()
 
+        search_cache = self._search_cache(statsd)
+
         all_matches = []
         for p in fingerprints:
             if isinstance(p, TrackLookupQuery):
@@ -1176,20 +1190,34 @@ class LookupHandler(APIHandler):
                     matches = []
             elif isinstance(p, FingerprintLookupQuery):
                 count_unique_lookup_fingerprint(counters, p.fingerprint, p.duration)
-                searcher = FingerprintSearcher(
-                    db=self.ctx.db.get_fingerprint_db(read_only=True),
-                    index_pool=self.ctx.index,
-                    fpstore=self.ctx.fpstore,
-                    timeout=self.ctx.config.website.search_timeout,
-                    statsd=self.ctx.statsd,
-                )
-                searcher.max_length_diff = params.max_duration_diff
-                matches = searcher.search(
-                    p.fingerprint,
-                    p.duration,
-                    max_results=MAX_RESULTS_PER_FINGERPRINT_QUERY,
-                )
-                self.ctx.db.session.close()
+                cache_key = None
+                cached = None
+                if search_cache is not None:
+                    cache_key = search_cache_key(
+                        p.fingerprint, p.duration, params.max_duration_diff
+                    )
+                    cached = search_cache.get(cache_key)
+                if cached is not None:
+                    matches = cached
+                else:
+                    searcher = FingerprintSearcher(
+                        db=self.ctx.db.get_fingerprint_db(read_only=True),
+                        index_pool=self.ctx.index,
+                        fpstore=self.ctx.fpstore,
+                        timeout=self.ctx.config.website.search_timeout,
+                        statsd=self.ctx.statsd,
+                    )
+                    searcher.max_length_diff = params.max_duration_diff
+                    matches = searcher.search(
+                        p.fingerprint,
+                        p.duration,
+                        max_results=MAX_RESULTS_PER_FINGERPRINT_QUERY,
+                    )
+                    self.ctx.db.session.close()
+                    # A timed out search answers "no match" without being one.
+                    if search_cache is not None and cache_key is not None:
+                        if not searcher.degraded:
+                            search_cache.put(cache_key, matches)
                 # The top result only, and only from a fingerprint search: a
                 # trackid query names its track rather than finding it. The
                 # searcher returns matches above the score threshold, best

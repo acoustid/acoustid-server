@@ -677,6 +677,56 @@ class StatsConfig(BaseConfig):
         )
 
 
+class SearchCacheConfig(BaseConfig):
+    """Cache of fingerprint search results in redis, in front of the search.
+
+    Only the search result is cached (fingerprint id, track id and gid,
+    score), never metadata. Off by default.
+    """
+
+    def __init__(self) -> None:
+        self.enabled = False
+        # Seconds to keep a search that found something.
+        self.ttl = 3600
+        # Seconds to keep a search that found nothing. Shorter, because a new
+        # submission can turn a miss into a match.
+        self.negative_ttl = 600
+        # Share of lookup requests, 0-100, that use the cache, for ramping up
+        # without a deployment.
+        self.sample_percent = 100.0
+        # Socket timeout in seconds for the cache's own redis connection, so
+        # a slow redis costs a lookup at most this much before it searches.
+        self.timeout = 0.05
+
+    def read_section(self, parser: RawConfigParser, section: str) -> None:
+        if parser.has_option(section, "enabled"):
+            self.enabled = parser.getboolean(section, "enabled")
+        if parser.has_option(section, "ttl"):
+            self.ttl = parser.getint(section, "ttl")
+        if parser.has_option(section, "negative_ttl"):
+            self.negative_ttl = parser.getint(section, "negative_ttl")
+        if parser.has_option(section, "sample_percent"):
+            self.sample_percent = parser.getfloat(section, "sample_percent")
+        if parser.has_option(section, "timeout"):
+            self.timeout = parser.getfloat(section, "timeout")
+
+    def read_env(self, prefix: str) -> None:
+        read_env_item(
+            self, "enabled", prefix + "SEARCH_CACHE_ENABLED", convert=str_to_bool
+        )
+        read_env_item(self, "ttl", prefix + "SEARCH_CACHE_TTL", convert=int)
+        read_env_item(
+            self, "negative_ttl", prefix + "SEARCH_CACHE_NEGATIVE_TTL", convert=int
+        )
+        read_env_item(
+            self,
+            "sample_percent",
+            prefix + "SEARCH_CACHE_SAMPLE_PERCENT",
+            convert=float,
+        )
+        read_env_item(self, "timeout", prefix + "SEARCH_CACHE_TIMEOUT", convert=float)
+
+
 class MailConfig(BaseConfig):
     """SMTP server for outgoing mail. Mail is not sent unless host is set."""
 
@@ -759,6 +809,7 @@ class Config(object):
         self.export = ExportConfig()
         self.mail = MailConfig()
         self.stats = StatsConfig()
+        self.search_cache = SearchCacheConfig()
 
     @classmethod
     def load(cls, path: str | None = None, tests: bool = False) -> "Config":
@@ -789,6 +840,7 @@ class Config(object):
         self.export.read(parser, "export")
         self.mail.read(parser, "mail")
         self.stats.read(parser, "stats")
+        self.search_cache.read(parser, "search_cache")
 
     def read_env(self, tests: bool = False) -> None:
         if tests:
@@ -810,5 +862,6 @@ class Config(object):
         self.export.read_env(prefix)
         self.mail.read_env(prefix)
         self.stats.read_env(prefix)
+        self.search_cache.read_env(prefix)
         # After the environment, so it can override a bad value in the file.
         self.mail.validate()

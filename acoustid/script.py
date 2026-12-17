@@ -4,7 +4,7 @@
 import logging
 import sys
 from optparse import OptionParser
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 import redis.backoff
 import redis.retry
@@ -41,6 +41,7 @@ class ScriptContext(object):
         index: IndexClientPool,
         statsd: Optional[StatsClient],
         fpstore: Optional[FpstoreClient],
+        search_cache_redis: Optional[Redis] = None,
     ) -> None:
         self.config = config
         self.db = db
@@ -48,6 +49,7 @@ class ScriptContext(object):
         self.index = index
         self.statsd = statsd
         self.fpstore = fpstore
+        self.search_cache_redis = search_cache_redis
 
     def __enter__(self):
         # type: () -> ScriptContext
@@ -100,6 +102,11 @@ class Script(object):
                 retry=redis_retry,
             )
 
+        # Same redis, its own connections: a short socket timeout and no
+        # retries, so a slow or failing redis costs a lookup little before it
+        # searches without the cache. Made on first use.
+        self._search_cache_redis: Optional[Redis] = None
+
         self.fpstore = (
             FpstoreClient(self.config.fpstore)
             if self.config.fpstore.is_enabled()
@@ -117,6 +124,31 @@ class Script(object):
         else:
             assert self.redis is not None
             return self.redis
+
+    def get_search_cache_redis(self) -> Optional[Redis]:
+        cfg = self.config.search_cache
+        if not cfg.enabled:
+            return None
+        if self._search_cache_redis is None:
+            options: Dict[str, Any] = dict(
+                socket_timeout=cfg.timeout,
+                socket_connect_timeout=cfg.timeout,
+                # The sentinel passes its own retry policy on otherwise.
+                retry=None,
+            )
+            if self.config.redis.sentinel:
+                assert self.redis_sentinel is not None
+                self._search_cache_redis = self.redis_sentinel.master_for(
+                    self.config.redis.cluster, **options
+                )
+            else:
+                self._search_cache_redis = Redis(
+                    host=self.config.redis.host,
+                    port=self.config.redis.port,
+                    password=self.config.redis.password,
+                    **options,
+                )
+        return self._search_cache_redis
 
     def setup_logging(self) -> None:
         for logger_name, level in sorted(self.config.logging.levels.items()):
@@ -167,6 +199,7 @@ class Script(object):
             index=self.index,
             statsd=self.statsd,
             fpstore=self.fpstore,
+            search_cache_redis=self.get_search_cache_redis(),
         )
 
 
