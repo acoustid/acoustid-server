@@ -71,7 +71,7 @@
         <tr id="{{ rec.mbid }}"{% if rec.disabled %} class="mbid-disabled"{% endif %}>
           <td>
             {% if rec.name %}
-            <a href="https://musicbrainz.org/recording/{{ rec.mbid }}">{{ rec.name }}</a>{% if rec.comment %} <span class="small muted">({{ rec.comment }})</span>{% endif %}
+            <a href="https://musicbrainz.org/recording/{{ rec.mbid }}">{{ rec.name }}</a>{% if rec.video %} <span class="chip" title="A music video in MusicBrainz">video</span>{% endif %}{% if rec.comment %} <span class="small muted">({{ rec.comment }})</span>{% endif %}
             {% else %}
             <a href="https://musicbrainz.org/recording/{{ rec.mbid }}">Unknown recording</a>
             {% endif %}

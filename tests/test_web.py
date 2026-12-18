@@ -1815,3 +1815,46 @@ def test_robots_txt_leaves_the_content_pages_crawlable(
 
     blocking = [rule for rule in rules if robots_blocks(rule, path)]
     assert not blocking, "%s is blocked by %r" % (path, blocking)
+
+
+VIDEO_CHIP = '<span class="chip" title="A music video in MusicBrainz">video</span>'
+
+
+@pytest.mark.parametrize("video", [True, False])
+def test_video_recordings_are_marked(app: Flask, video: bool) -> None:
+    """Two recordings with the same title on one AcoustID are often the
+    song and its music video, which only MusicBrainz could tell apart."""
+    script = app.acoustid_script  # type: ignore
+    with script.context() as ctx:
+        mb_db = ctx.db.get_musicbrainz_db()
+        mb_db.execute(
+            sql.text(
+                "INSERT INTO musicbrainz.artist_credit "
+                "(id, name, artist_count, edits_pending) "
+                "VALUES (9100, 'Test Artist', 1, 0)"
+            )
+        )
+        mb_db.execute(
+            sql.text(
+                "INSERT INTO musicbrainz.recording "
+                "(id, gid, name, artist_credit, length, comment, "
+                " edits_pending, video) "
+                "VALUES (9100, :gid, 'Test Recording', 9100, 200000, '', 0, :video)"
+            ).bindparams(gid=MODERATED_MBID, video=video)
+        )
+        ctx.db.session.commit()
+    try:
+        client = app.test_client()
+        for url in ["/track/" + TRACK_1_GID, "/mbid/%s" % MODERATED_MBID]:
+            rv = client.get(url)
+            assert rv.status_code == 200, url
+            assert "Test Recording" in rv.text, url
+            assert (VIDEO_CHIP in rv.text) == video, url
+    finally:
+        with script.context() as ctx:
+            mb_db = ctx.db.get_musicbrainz_db()
+            mb_db.execute(sql.text("DELETE FROM musicbrainz.recording WHERE id = 9100"))
+            mb_db.execute(
+                sql.text("DELETE FROM musicbrainz.artist_credit WHERE id = 9100")
+            )
+            ctx.db.session.commit()

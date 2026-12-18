@@ -331,6 +331,7 @@ def lookup_recording_metadata(
             schema.mb_recording.c.name,
             schema.mb_recording.c.length,
             schema.mb_recording.c.comment,
+            schema.mb_recording.c.video,
             schema.mb_artist_credit.c.name.label("artist_name"),
         )
         .where(schema.mb_recording.c.gid.in_(mbids))

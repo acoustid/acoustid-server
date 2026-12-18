@@ -295,6 +295,7 @@ canvas.fp { display: block; image-rendering: pixelated; image-rendering: crisp-e
   font-size: 13px; color: var(--ink-2); background: var(--bg-soft);
   border: 1px solid var(--line); border-radius: 3px; padding: 0 6px;
 }
+h1 .chip { vertical-align: middle; font-weight: normal; }
 .meta-group .variants { padding: 4px 6px 14px 34px; }
 .meta-head {
   display: grid; grid-template-columns: 16px minmax(0, 2.2fr) minmax(0, 1fr) 150px; gap: 12px;
