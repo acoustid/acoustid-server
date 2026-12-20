@@ -17,6 +17,7 @@ from acoustid.data.search_cache import (
     SearchCache,
     decode_matches,
     encode_matches,
+    lookup_fingerprint_hash,
     search_cache_key,
 )
 from acoustid.script import ScriptContext
@@ -74,6 +75,19 @@ def test_matches_survive_encoding() -> None:
         MATCH._replace(score=1.0),
     ]
     assert decode_matches(encode_matches([])) == []
+
+
+def test_hash_depends_on_the_decoded_values_and_the_duration() -> None:
+    fp = [1, -2, 3]
+    # The same 32-bit values, signed or unsigned, are the same fingerprint.
+    assert lookup_fingerprint_hash(fp, 200) == lookup_fingerprint_hash(
+        [1, 2**32 - 2, 3], 200
+    )
+    assert lookup_fingerprint_hash(fp, 200) != lookup_fingerprint_hash(fp, 201)
+    assert lookup_fingerprint_hash(fp, 200) != lookup_fingerprint_hash(fp, 2**32 + 200)
+    assert lookup_fingerprint_hash(fp, -1) != lookup_fingerprint_hash(fp, 2**32 - 1)
+    assert lookup_fingerprint_hash(fp, 200) != lookup_fingerprint_hash([1, -2], 200)
+    assert len(lookup_fingerprint_hash(fp, 200)) == 32
 
 
 def test_key_covers_what_changes_the_result() -> None:

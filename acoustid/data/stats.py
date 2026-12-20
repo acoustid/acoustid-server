@@ -171,41 +171,6 @@ def flush_stats_counters(pipe: Pipeline) -> None:
         logger.warning("Can't update stats counters", exc_info=True)
 
 
-def lookup_fingerprint_hash(fingerprint: list[int], duration: int) -> str:
-    """The decoded fingerprint and the duration, so the same audio counts once
-    however the client encoded it."""
-    h = hashlib.blake2b(digest_size=16)
-    # As text, so any duration the parser accepts stays distinct.
-    h.update(b"%d:" % duration)
-    h.update(
-        struct.pack("<%dI" % len(fingerprint), *(x & 0xFFFFFFFF for x in fingerprint))
-    )
-    return h.hexdigest()
-
-
-def count_unique_lookup_fingerprint(
-    pipe: Redis | None,
-    fingerprint: list[int],
-    duration: int,
-    now: datetime.datetime | None = None,
-) -> None:
-    """Temporary: distinct fingerprints looked up per UTC day and hour.
-
-    Measures how many lookups repeat an earlier one exactly, to decide
-    whether a search result cache is worth it. Read with PFCOUNT by hand,
-    nothing reads it here. The {YYYYMMDD} hash tag keeps a day's keys on
-    one shard behind the proxy, so the hourly keys can be counted together.
-    """
-    if pipe is None:
-        return
-    if now is None:
-        now = datetime.datetime.now(datetime.timezone.utc)
-    value = lookup_fingerprint_hash(fingerprint, duration)
-    day = now.strftime("%Y%m%d")
-    pipe.pfadd("lookup:fp:{%s}" % day, value)
-    pipe.pfadd("lookup:fp:{%s}:h%s" % (day, now.strftime("%H")), value)
-
-
 def update_lookup_counter(
     redis: Redis | None,
     application_id: int,
