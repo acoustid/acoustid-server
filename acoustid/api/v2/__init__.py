@@ -60,7 +60,6 @@ from acoustid.data.musicbrainz import lookup_metadata
 from acoustid.data.search_cache import SearchCache, search_cache_key
 from acoustid.data.search_config import SearchConfig, SearchConfigCache
 from acoustid.data.stats import (
-    count_unique_lookup_fingerprint,
     flush_stats_counters,
     lookup_caller_id,
     update_lookup_counter,
@@ -1188,7 +1187,6 @@ class LookupHandler(APIHandler):
                 else:
                     matches = []
             elif isinstance(p, FingerprintLookupQuery):
-                count_unique_lookup_fingerprint(counters, p.fingerprint, p.duration)
                 cache_key = None
                 cached = None
                 if search_cache is not None:

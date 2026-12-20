@@ -11,7 +11,9 @@ A cache failure never fails a lookup: every redis error is counted and the
 lookup searches as if the cache were not there.
 """
 
+import hashlib
 import logging
+import struct
 from typing import Any, List
 
 import msgspec.msgpack
@@ -20,7 +22,6 @@ from redis.exceptions import RedisError
 from statsd import StatsClient
 
 from acoustid.data.fingerprint import FingerprintMatch
-from acoustid.data.stats import lookup_fingerprint_hash
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,18 @@ logger = logging.getLogger(__name__)
 # the score threshold, the fpstore fast mode), the encoding, or the match
 # fields. Old entries are then never read again and expire on their own.
 KEY_PREFIX = "search:v1:"
+
+
+def lookup_fingerprint_hash(fingerprint: list[int], duration: int) -> str:
+    """The decoded fingerprint and the duration, so the same audio has one
+    key however the client encoded it."""
+    h = hashlib.blake2b(digest_size=16)
+    # As text, so any duration the parser accepts stays distinct.
+    h.update(b"%d:" % duration)
+    h.update(
+        struct.pack("<%dI" % len(fingerprint), *(x & 0xFFFFFFFF for x in fingerprint))
+    )
+    return h.hexdigest()
 
 
 def search_cache_key(
