@@ -36,18 +36,27 @@ instead. Answer 200-with-no-entries there and the node sits quietly at a
 position that will never advance, forever, with nothing to see.
 """
 
+import asyncio
 import logging
 
 from sqlalchemy import sql
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
-from starlette.routing import Route
+from starlette.routing import Mount, Route
 
 from acoustid.fingerprint import to_unsigned
+from acoustid.future.fpindex.stream import (
+    StreamShard,
+    parse_stream_shard,
+    stream_values,
+)
 from acoustid.future.fpindex.wire import (
     GENERATION,
     INDEX_NAME,
+    MetaOp,
+    MetaOpKind,
+    MetaReadResponse,
     changelog_response,
     encode,
     encode_bootstrap_chunk,
@@ -351,6 +360,203 @@ async def handle_bootstrap(request: Request) -> Response:
     )
 
 
+# --- stream index shards ------------------------------------------------------
+#
+# Each shard is served under its own prefix, /stream-{k}of{n}, and a node points
+# --coordinator-url at that prefix. The prefix is what makes this work without
+# any change to fpindex:
+#
+#   - RemoteCoordinator builds every URL as "{base_url}/_meta",
+#     "{base_url}/_changelog/{index}/{gen}" and so on, so a path in the base URL
+#     survives (a query string would not: the paths are appended after it).
+#   - A replica creates every index its /_meta lists and drops any local index
+#     it does not (Replicator.metaLoop, dropStaleLocalIndexes). So the shards
+#     cannot be listed on the root /_meta, or every main-index node would start
+#     replicating all of them. Under its prefix, /_meta lists that one shard and
+#     nothing else, and the root feed is unchanged.
+#
+# The index is named after the shard too, so a stream node serves it as
+# `stream-1of4` (its --legacy-index-name, and the name peers fetch snapshots
+# by).
+
+# Fingerprints read per transaction in a shard's bootstrap and its changelog
+# batches. Lower than the main feed's, because each row here is the whole
+# fingerprint as Python ints (about a thousand per row), not a 120-term query:
+# 1000 rows is around a million ints held at once.
+STREAM_CHUNK = 1000
+
+
+def _stream_shard(request: Request) -> StreamShard | None:
+    """The shard this request is for, or None if the URL does not name one
+    consistently: the prefix must parse, and an index in the path must be the
+    prefix's own."""
+    shard = parse_stream_shard(request.path_params["shard"])
+    if shard is None:
+        return None
+    index_name = request.path_params.get("index")
+    if index_name is not None and index_name != shard.name:
+        return None
+    generation = request.path_params.get("generation")
+    if generation is not None and generation != GENERATION:
+        return None
+    return shard
+
+
+def _unknown_stream(request: Request, what: str) -> Response:
+    logger.warning("%s requested for unknown stream shard %r", what, request.url.path)
+    return Response(status_code=404)
+
+
+async def handle_stream_meta(request: Request) -> Response:
+    """The shard's meta feed: one index, named after the shard, created once."""
+    shard = _stream_shard(request)
+    if shard is None:
+        return _unknown_stream(request, "meta")
+    after = _int_param(request, "after", 0, 2**63 - 1)
+    limit = _int_param(request, "max", MAX_ENTRIES, MAX_ENTRIES)
+    ops = [MetaOp(pos=GENERATION, kind=MetaOpKind.create, index_name=shard.name)]
+    response = MetaReadResponse(
+        ops=[op for op in ops if op.pos > after][:limit],
+        retry_after_ms=IDLE_RETRY_MS,
+    )
+    return Response(content=encode_meta(response), media_type=MSGPACK_MEDIA_TYPE)
+
+
+async def _full_fingerprints(engine, ids: list[int]) -> dict[int, list[int]]:
+    async with engine.connect() as conn:
+        result = await conn.execute(
+            sql.text("SELECT id, fingerprint FROM fingerprint WHERE id = ANY(:ids)"),
+            {"ids": ids},
+        )
+        return {row.id: row.fingerprint for row in result}
+
+
+def _stream_entries(
+    rows: list[tuple[int, int, list]],
+    fingerprints: dict[int, list[int]],
+    shard: StreamShard,
+) -> list[tuple[int, int, list[int]]]:
+    entries = []
+    for position, fingerprint_id, query in rows:
+        fingerprint = fingerprints.get(fingerprint_id)
+        if fingerprint is None:
+            # Cannot happen while fingerprints are never deleted: the trigger
+            # writes the row in the inserting transaction. Skipped, not fatal,
+            # so one oddity does not stop the shard.
+            logger.warning("changelog fingerprint %d is missing", fingerprint_id)
+            values: list[int] = []
+        else:
+            values = stream_values(fingerprint, query, shard)
+        entries.append((position, fingerprint_id, values))
+    # A fingerprint with nothing in this shard is left out: an insert with no
+    # terms is a document that can never match. Except the last one, because a
+    # consumer resumes after the last entry it got, so a batch has to end at the
+    # last row read or the consumer would read the same rows again forever.
+    kept = [e for e in entries[:-1] if e[2]]
+    if entries:
+        kept.append(entries[-1])
+    return kept
+
+
+async def handle_stream_changelog(request: Request) -> Response:
+    """The main changelog, rows and positions as they are, each turned into what
+    the shard holds for that fingerprint."""
+    shard = _stream_shard(request)
+    if shard is None:
+        return _unknown_stream(request, "changelog")
+
+    after = _int_param(request, "after", 0, 2**63 - 1)
+    limit = _int_param(request, "max", STREAM_CHUNK, STREAM_CHUNK)
+
+    engine = request.app.state.app_ctx.get_fingerprint_db()
+    last_deleted = await _last_deleted_id(engine)
+    if last_deleted is not None and after < last_deleted:
+        return Response(status_code=410)
+
+    rows = await _read_batch(engine, after, limit)
+    fingerprints = await _full_fingerprints(engine, [r[1] for r in rows])
+    entries = await asyncio.to_thread(_stream_entries, rows, fingerprints, shard)
+
+    # Fullness is judged on the rows read, not the entries sent, since the
+    # entries are fewer whenever a fingerprint had nothing for this shard.
+    retry_after_ms = BUSY_RETRY_MS if rows and len(rows) == limit else IDLE_RETRY_MS
+    return Response(
+        content=encode(changelog_response(entries, retry_after_ms)),
+        media_type=MSGPACK_MEDIA_TYPE,
+    )
+
+
+async def _stream_fingerprints_after(engine, after_id: int, limit: int):
+    async with engine.connect() as conn:
+        result = await conn.execute(
+            sql.text(
+                """
+                SELECT id, fingerprint, acoustid_extract_query(fingerprint) AS query
+                FROM fingerprint
+                WHERE id > :after_id
+                ORDER BY id
+                LIMIT :limit
+                """
+            ),
+            {"after_id": after_id, "limit": limit},
+        )
+        return [(row.id, row.fingerprint, row.query) for row in result]
+
+
+def _stream_chunk(rows, shard: StreamShard) -> list:
+    changes = []
+    for fingerprint_id, fingerprint, query in rows:
+        values = stream_values(fingerprint, query, shard)
+        if values:
+            changes.append(insert_change(fingerprint_id, values))
+    return changes
+
+
+async def handle_stream_bootstrap(request: Request) -> Response:
+    """A shard's whole current corpus, built from the full fingerprints.
+
+    The same protocol and the same correctness argument as handle_bootstrap:
+    `position` first, then a chunked scan, then the node replays the changelog
+    from `position`. Reads the fingerprint primary, as everything in this app
+    does; a scan this long on a replica would cancel live lookups there.
+    """
+    shard = _stream_shard(request)
+    if shard is None:
+        return _unknown_stream(request, "bootstrap")
+
+    chunk = max(1, _int_param(request, "chunk", STREAM_CHUNK, MAX_ENTRIES))
+
+    engine = request.app.state.app_ctx.get_fingerprint_db()
+    position = await _current_position(engine)
+
+    async def stream():
+        last_id = 0
+        streamed = 0
+        while True:
+            rows = await _stream_fingerprints_after(engine, last_id, chunk)
+            if not rows:
+                break
+            last_id = rows[-1][0]
+            # Off the event loop, so a chunk's worth of set arithmetic does not
+            # stall the changelog reads of every other node meanwhile.
+            changes = await asyncio.to_thread(_stream_chunk, rows, shard)
+            if changes:
+                yield encode_bootstrap_chunk(changes)
+            streamed += len(changes)
+        yield encode_bootstrap_chunk([])
+        logger.info(
+            "bootstrap of %s streamed %d fingerprints at position %d",
+            shard.name,
+            streamed,
+            position,
+        )
+
+    return StreamingResponse(
+        _prepend(encode_bootstrap_header(position), stream()),
+        media_type=MSGPACK_MEDIA_TYPE,
+    )
+
+
 async def _prepend(head: bytes, rest):
     yield head
     async for chunk in rest:
@@ -419,6 +625,35 @@ routes = [
         "/_truncate/{index}/{generation:int}",
         handle_refuse_write,
         methods=["POST"],
+    ),
+    # Last, so it only sees paths nothing above matched. The handlers check the
+    # prefix is a real shard name and answer 404 otherwise.
+    Mount(
+        "/{shard}",
+        routes=[
+            Route("/_meta", handle_stream_meta, methods=["GET"]),
+            Route(
+                "/_changelog/{index}/{generation:int}",
+                handle_stream_changelog,
+                methods=["GET"],
+            ),
+            Route(
+                "/_bootstrap/{index}/{generation:int}",
+                handle_stream_bootstrap,
+                methods=["GET"],
+            ),
+            Route(
+                "/_changelog/{index}/{generation:int}",
+                handle_refuse_write,
+                methods=["POST"],
+            ),
+            Route("/_index/{index}", handle_refuse_write, methods=["PUT", "DELETE"]),
+            Route(
+                "/_truncate/{index}/{generation:int}",
+                handle_refuse_write,
+                methods=["POST"],
+            ),
+        ],
     ),
 ]
 
