@@ -221,6 +221,11 @@ def test_writes_under_a_shard_are_refused(client: TestClient):
     assert client.put(f"{PREFIX}/_index/{SHARD.name}").status_code == 403
 
 
+def test_writes_under_a_bad_prefix_are_404(client: TestClient):
+    assert client.post(f"/bogus/_changelog/bogus/{GENERATION}").status_code == 404
+    assert client.put("/stream-1of3/_index/stream-1of3").status_code == 404
+
+
 def test_changelog_sends_the_shard_values_of_each_fingerprint(
     client: TestClient, changelog  # noqa: F811
 ):

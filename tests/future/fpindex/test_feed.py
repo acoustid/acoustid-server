@@ -708,3 +708,22 @@ def test_retention_during_the_read_is_answered_with_410(
     monkeypatch.setattr(feed, "_read_batch", read_then_retention_runs)
     url = f"/stream-0of1/_changelog/stream-0of1/{GENERATION}" if stream else FEED
     assert client.get(url, params={"after": first}).status_code == 410
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_expired_cursor_is_refused_without_reading_a_batch(
+    client: TestClient, changelog, monkeypatch, stream
+):
+    from acoustid.future.fpindex import feed
+
+    _add_fingerprint(changelog, 1)
+    _add_fingerprint(changelog, 2)
+    first, second = _positions(changelog)
+    _record_retention_floor(changelog, second)
+
+    async def must_not_read(engine, after, limit):
+        raise AssertionError("read a batch for an expired cursor")
+
+    monkeypatch.setattr(feed, "_read_batch", must_not_read)
+    url = f"/stream-0of1/_changelog/stream-0of1/{GENERATION}" if stream else FEED
+    assert client.get(url, params={"after": first}).status_code == 410

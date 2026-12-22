@@ -161,11 +161,12 @@ async def _last_deleted_id(engine) -> int | None:
 async def _below_retention(engine, after: int) -> bool:
     """Whether a batch read after `after` may be missing rows retention dropped.
 
-    Asked AFTER the batch is read, never before. Retention commits the new floor
-    before it drops the partition (scripts/fpindex_changelog.py), so a floor read
-    after the batch covers every drop that could have affected it. Read first,
+    Asked AFTER the batch is read. Retention commits the new floor before it
+    drops the partition (scripts/fpindex_changelog.py), so a floor read after
+    the batch covers every drop that could have affected it. Asked only before,
     a partition could be dropped in between, and the batch would quietly skip
-    its rows with a 200.
+    its rows with a 200. Asking before as well is only to save reading a batch
+    for a cursor that has already expired.
     """
     last_deleted = await _last_deleted_id(engine)
     if last_deleted is not None and after < last_deleted:
@@ -195,6 +196,8 @@ async def handle_read_changelog(request: Request) -> Response:
     limit = _int_param(request, "max", MAX_ENTRIES, MAX_ENTRIES)
 
     engine = request.app.state.app_ctx.get_fingerprint_db()
+    if await _below_retention(engine, after):
+        return Response(status_code=410)
 
     rows = await _read_batch(engine, after, limit)
 
@@ -499,6 +502,8 @@ async def handle_stream_changelog(request: Request) -> Response:
     limit = _int_param(request, "max", STREAM_CHUNK, STREAM_CHUNK)
 
     engine = request.app.state.app_ctx.get_fingerprint_db()
+    if await _below_retention(engine, after):
+        return Response(status_code=410)
     rows = await _read_batch(engine, after, limit)
     if await _below_retention(engine, after):
         return Response(status_code=410)
@@ -594,6 +599,14 @@ async def _prepend(head: bytes, rest):
         yield chunk
 
 
+async def handle_refuse_stream_write(request: Request) -> Response:
+    """A write under a shard prefix: refused like any other, but a prefix that
+    is not a shard is a 404, as it is for reads."""
+    if parse_stream_shard(request.path_params["shard"]) is None:
+        return _unknown_stream(request, "write")
+    return await handle_refuse_write(request)
+
+
 async def handle_refuse_write(request: Request) -> Response:
     """The write half of the coordinator protocol, answered with a refusal.
 
@@ -675,13 +688,15 @@ routes = [
             ),
             Route(
                 "/_changelog/{index}/{generation:int}",
-                handle_refuse_write,
+                handle_refuse_stream_write,
                 methods=["POST"],
             ),
-            Route("/_index/{index}", handle_refuse_write, methods=["PUT", "DELETE"]),
+            Route(
+                "/_index/{index}", handle_refuse_stream_write, methods=["PUT", "DELETE"]
+            ),
             Route(
                 "/_truncate/{index}/{generation:int}",
-                handle_refuse_write,
+                handle_refuse_stream_write,
                 methods=["POST"],
             ),
         ],
