@@ -684,3 +684,27 @@ def test_bootstrap_after_the_whole_log_expired_resumes_at_the_floor(
     assert header["p"] == floor
     assert len(changes) == 1
     assert client.get(FEED, params={"after": header["p"]}).status_code == 200
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_retention_during_the_read_is_answered_with_410(
+    client: TestClient, changelog, monkeypatch, stream
+):
+    """Retention commits its floor, then drops the partition. If that lands
+    while a request is reading, the batch may be missing rows, so the floor has
+    to be checked after the read, not before it."""
+    from acoustid.future.fpindex import feed
+
+    _add_fingerprint(changelog, 1)
+    _add_fingerprint(changelog, 2)
+    first, second = _positions(changelog)
+    read_batch = feed._read_batch
+
+    async def read_then_retention_runs(engine, after, limit):
+        rows = await read_batch(engine, after, limit)
+        _record_retention_floor(changelog, second)
+        return rows
+
+    monkeypatch.setattr(feed, "_read_batch", read_then_retention_runs)
+    url = f"/stream-0of1/_changelog/stream-0of1/{GENERATION}" if stream else FEED
+    assert client.get(url, params={"after": first}).status_code == 410

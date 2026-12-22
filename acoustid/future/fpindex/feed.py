@@ -158,6 +158,26 @@ async def _last_deleted_id(engine) -> int | None:
         return result.scalar_one_or_none()
 
 
+async def _below_retention(engine, after: int) -> bool:
+    """Whether a batch read after `after` may be missing rows retention dropped.
+
+    Asked AFTER the batch is read, never before. Retention commits the new floor
+    before it drops the partition (scripts/fpindex_changelog.py), so a floor read
+    after the batch covers every drop that could have affected it. Read first,
+    a partition could be dropped in between, and the batch would quietly skip
+    its rows with a 200.
+    """
+    last_deleted = await _last_deleted_id(engine)
+    if last_deleted is not None and after < last_deleted:
+        logger.info(
+            "consumer at %d is below the retention floor %d; answering 410",
+            after,
+            last_deleted,
+        )
+        return True
+    return False
+
+
 async def handle_read_changelog(request: Request) -> Response:
     index_name = request.path_params["index"]
     generation = request.path_params["generation"]
@@ -176,19 +196,13 @@ async def handle_read_changelog(request: Request) -> Response:
 
     engine = request.app.state.app_ctx.get_fingerprint_db()
 
+    rows = await _read_batch(engine, after, limit)
+
     # Everything at or below last_deleted_id is gone. No `after > 0` exemption:
     # a new node starting at 0 cannot build a complete index from what is left
     # either, and serving it the remainder would bring it up quietly incomplete.
-    last_deleted = await _last_deleted_id(engine)
-    if last_deleted is not None and after < last_deleted:
-        logger.info(
-            "consumer at %d is below the retention floor %d; answering 410",
-            after,
-            last_deleted,
-        )
+    if await _below_retention(engine, after):
         return Response(status_code=410)
-
-    rows = await _read_batch(engine, after, limit)
 
     # A full batch means there is probably more behind it. `rows` first because
     # with max=0 an empty result is also "full" (0 == 0), which would tell the
@@ -485,11 +499,9 @@ async def handle_stream_changelog(request: Request) -> Response:
     limit = _int_param(request, "max", STREAM_CHUNK, STREAM_CHUNK)
 
     engine = request.app.state.app_ctx.get_fingerprint_db()
-    last_deleted = await _last_deleted_id(engine)
-    if last_deleted is not None and after < last_deleted:
-        return Response(status_code=410)
-
     rows = await _read_batch(engine, after, limit)
+    if await _below_retention(engine, after):
+        return Response(status_code=410)
     fingerprints = await _full_fingerprints(engine, [r[1] for r in rows])
     entries = await asyncio.to_thread(_stream_entries, rows, fingerprints, shard)
 
@@ -540,7 +552,10 @@ async def handle_stream_bootstrap(request: Request) -> Response:
     if shard is None:
         return _unknown_stream(request, "bootstrap")
 
-    chunk = max(1, _int_param(request, "chunk", STREAM_CHUNK, MAX_ENTRIES))
+    # Capped at the default: a chunk here is whole fingerprints held as Python
+    # ints, so a caller asking for the root feed's maximum would hold a hundred
+    # times what this is sized for.
+    chunk = max(1, _int_param(request, "chunk", STREAM_CHUNK, STREAM_CHUNK))
 
     engine = request.app.state.app_ctx.get_fingerprint_db()
     position = await _current_position(engine)
