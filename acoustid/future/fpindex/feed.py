@@ -254,9 +254,25 @@ async def handle_health(request: Request) -> Response:
 
 
 async def _current_position(engine) -> int:
+    """Where a bootstrap taken now resumes the changelog.
+
+    Never below the retention floor: once every partition has aged out the
+    changelog is empty, and max(id) alone would say 0, a position the changelog
+    answers with 410, sending the node straight back to bootstrap. Everything
+    at or below the floor is in the fingerprint table the bootstrap scans, so
+    resuming from the floor loses nothing.
+    """
     async with engine.connect() as conn:
         result = await conn.execute(
-            sql.text("SELECT coalesce(max(id), 0) FROM fpindex_changelog")
+            sql.text(
+                """
+                SELECT greatest(
+                    (SELECT max(id) FROM fpindex_changelog),
+                    (SELECT last_deleted_id FROM fpindex_meta),
+                    0
+                )
+                """
+            )
         )
         return int(result.scalar_one())
 

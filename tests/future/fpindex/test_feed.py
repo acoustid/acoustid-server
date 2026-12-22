@@ -666,3 +666,21 @@ def test_bootstrap_hashes_are_unsigned(client: TestClient, changelog):
 
     assert any(h > 0x7FFFFFFF for h in hashes), "fixture no longer exercises the bug"
     _assert_u32(hashes)
+
+
+def test_bootstrap_after_the_whole_log_expired_resumes_at_the_floor(
+    client: TestClient, changelog
+):
+    """With every changelog row gone, position 0 would be answered with 410
+    on the very next read, and the node would bootstrap again, forever."""
+    _add_fingerprint(changelog, 1)
+    floor = _positions(changelog)[-1]
+    with changelog.connect() as conn:
+        conn.execute(sql.text("DELETE FROM fpindex_changelog"))
+        conn.commit()
+    _record_retention_floor(changelog, floor)
+
+    header, changes = _decode_bootstrap(client.get(BOOTSTRAP).content)
+    assert header["p"] == floor
+    assert len(changes) == 1
+    assert client.get(FEED, params={"after": header["p"]}).status_code == 200

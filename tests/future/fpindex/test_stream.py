@@ -69,6 +69,8 @@ def test_shard_names_parse(name, shard):
         "stream-1of4x",
         "Stream-1of4",
         "stream-0of536870912",  # more shard bits than a 28-bit value has
+        "stream-" + "9" * 5000 + "of1",  # past int()'s digit limit
+        "stream-0of1" + "0" * 5000,
         "acoustid",
         "_meta",
     ],
@@ -331,3 +333,21 @@ def test_bootstrap_and_changelog_agree(client: TestClient, changelog):  # noqa: 
             ).content
         )["e"]
         assert [c["i"] for c in changes] == [e["c"]["i"] for e in log]
+
+
+def test_bootstrap_after_the_whole_log_expired_resumes_at_the_floor(
+    client: TestClient, changelog  # noqa: F811
+):
+    """With every changelog row gone, position 0 would be answered with 410
+    on the very next read, and the node would bootstrap again, forever."""
+    _add(changelog, _random_fingerprint(1))
+    floor = _positions(changelog)[-1]
+    with changelog.connect() as conn:
+        conn.execute(sql.text("DELETE FROM fpindex_changelog"))
+        conn.commit()
+    _record_retention_floor(changelog, floor)
+
+    header, changes = _decode_bootstrap(client.get(BOOTSTRAP).content)
+    assert header["p"] == floor
+    assert len(changes) == 1
+    assert client.get(FEED, params={"after": header["p"]}).status_code == 200

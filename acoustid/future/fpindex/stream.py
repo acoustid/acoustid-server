@@ -35,7 +35,9 @@ QUERY_SHIFT = 32 - NUM_QUERY_BITS
 # than that leaves room for.
 MAX_SHARD_BITS = NUM_QUERY_BITS
 
-_NAME = re.compile(r"stream-(0|[1-9][0-9]*)of([1-9][0-9]*)")
+# Nine digits is enough for any valid shard (2^28 has nine) and keeps int()
+# away from a name long enough to hit its digit limit.
+_NAME = re.compile(r"stream-(0|[1-9][0-9]{0,8})of([1-9][0-9]{0,8})")
 
 
 class StreamShard(NamedTuple):
