@@ -53,9 +53,14 @@ def test_read_from_env() -> None:
         "[lookup]\nuser_required_from=03/01/2027\n",
     ],
 )
-def test_missing_or_invalid_value_means_the_default(tmp_path, text: str) -> None:
+def test_missing_or_invalid_value_means_the_default(
+    tmp_path, caplog, text: str
+) -> None:
     config = read_file(tmp_path, text)
     assert config.lookup.user_required_from == DEFAULT_LOOKUP_USER_REQUIRED_FROM
+    # A value that was set but not used is worth an error; no value is not.
+    logged = "Invalid lookup user_required_from" in caplog.text
+    assert logged == ("user_required_from=" in text)
 
 
 def test_invalid_env_value_means_the_default(tmp_path) -> None:
@@ -63,6 +68,14 @@ def test_invalid_env_value_means_the_default(tmp_path) -> None:
     with mock.patch.dict(os.environ, {"ACOUSTID_LOOKUP_USER_REQUIRED_FROM": "x"}):
         config.read_env()
     assert config.lookup.user_required_from == DEFAULT_LOOKUP_USER_REQUIRED_FROM
+
+
+def test_empty_env_value_is_logged(tmp_path, caplog) -> None:
+    config = read_file(tmp_path, "[lookup]\nuser_required_from=2027-03-01\n")
+    with mock.patch.dict(os.environ, {"ACOUSTID_LOOKUP_USER_REQUIRED_FROM": " "}):
+        config.read_env()
+    assert config.lookup.user_required_from == DEFAULT_LOOKUP_USER_REQUIRED_FROM
+    assert "Invalid lookup user_required_from" in caplog.text
 
 
 def lookup_without_a_user_key(ctx: ScriptContext) -> None:

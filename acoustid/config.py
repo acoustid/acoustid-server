@@ -733,17 +733,15 @@ def parse_lookup_user_required_from(value: str) -> datetime.date:
     configuration neither stops the API from starting nor turns the
     requirement off.
     """
-    value = value.strip()
-    if value:
-        try:
-            return datetime.date.fromisoformat(value)
-        except ValueError:
-            logger.error(
-                "Invalid lookup user_required_from %r, using %s",
-                value,
-                DEFAULT_LOOKUP_USER_REQUIRED_FROM,
-            )
-    return DEFAULT_LOOKUP_USER_REQUIRED_FROM
+    try:
+        return datetime.date.fromisoformat(value.strip())
+    except ValueError:
+        logger.error(
+            "Invalid lookup user_required_from %r, using %s",
+            value,
+            DEFAULT_LOOKUP_USER_REQUIRED_FROM,
+        )
+        return DEFAULT_LOOKUP_USER_REQUIRED_FROM
 
 
 class LookupConfig(BaseConfig):
