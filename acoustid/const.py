@@ -29,13 +29,14 @@ DEFAULT_GLOBAL_RATE_LIMIT = 100
 # how many past days the public data export looks at in one run
 EXPORT_MAX_DAYS = 30
 
-# Lookups must carry a user API key in the `user` parameter from this date.
-# Until then a missing or empty `user` is accepted, so clients have a window
+# Lookups must carry a user API key in the `user` parameter from this date,
+# unless [lookup] user_required_from in the configuration says otherwise. Until
+# then a missing or empty `user` is accepted, so clients have a window
 # to add one; an invalid key is rejected either way, because sending a key
 # that does not work is a bug the caller wants to hear about now rather than
 # in 2027. Announced at
 # https://blog.acoustid.org/posts/2026-11-19-user-api-keys-required-for-lookups/
-LOOKUP_USER_REQUIRED_FROM = datetime.date(2027, 1, 1)
+DEFAULT_LOOKUP_USER_REQUIRED_FROM = datetime.date(2027, 1, 1)
 
 # How long a link code from the user key link flow stays usable.
 USER_KEY_LINK_TTL = datetime.timedelta(minutes=15)

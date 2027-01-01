@@ -76,6 +76,11 @@ negative_ttl=600
 ; share of lookup requests that use the cache, 0-100
 sample_percent=100
 
+[lookup]
+; lookups must carry a user key from this date (YYYY-MM-DD), except for
+; exempt applications; an invalid value means the default, 2027-01-01
+user_required_from=2027-01-01
+
 [sentry]
 dsn=
 traces_sample_rate=0.0

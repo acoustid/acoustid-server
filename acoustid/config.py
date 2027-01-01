@@ -1,6 +1,7 @@
 # Copyright (C) 2011 Lukas Lalinsky
 # Distributed under the MIT license, see the LICENSE file for details.
 
+import datetime
 import logging
 import math
 import os.path
@@ -12,7 +13,11 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from acoustid.const import DEFAULT_GLOBAL_RATE_LIMIT, EXPORT_MAX_DAYS
+from acoustid.const import (
+    DEFAULT_GLOBAL_RATE_LIMIT,
+    DEFAULT_LOOKUP_USER_REQUIRED_FROM,
+    EXPORT_MAX_DAYS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -721,6 +726,50 @@ class SearchCacheConfig(BaseConfig):
         )
 
 
+def parse_lookup_user_required_from(value: str) -> datetime.date:
+    """An ISO date, or the default for anything else.
+
+    A bad value is logged and replaced rather than raised, so a typo in the
+    configuration neither stops the API from starting nor turns the
+    requirement off.
+    """
+    value = value.strip()
+    if value:
+        try:
+            return datetime.date.fromisoformat(value)
+        except ValueError:
+            logger.error(
+                "Invalid lookup user_required_from %r, using %s",
+                value,
+                DEFAULT_LOOKUP_USER_REQUIRED_FROM,
+            )
+    return DEFAULT_LOOKUP_USER_REQUIRED_FROM
+
+
+class LookupConfig(BaseConfig):
+    """Lookup API policy."""
+
+    def __init__(self) -> None:
+        # From this date lookups must carry a user key, unless the application
+        # is exempt (application.requires_user_key). Read at startup, so a
+        # change takes a restart of the API, not a release.
+        self.user_required_from = DEFAULT_LOOKUP_USER_REQUIRED_FROM
+
+    def read_section(self, parser: RawConfigParser, section: str) -> None:
+        if parser.has_option(section, "user_required_from"):
+            self.user_required_from = parse_lookup_user_required_from(
+                parser.get(section, "user_required_from")
+            )
+
+    def read_env(self, prefix: str) -> None:
+        read_env_item(
+            self,
+            "user_required_from",
+            prefix + "LOOKUP_USER_REQUIRED_FROM",
+            convert=parse_lookup_user_required_from,
+        )
+
+
 class MailConfig(BaseConfig):
     """SMTP server for outgoing mail. Mail is not sent unless host is set."""
 
@@ -804,6 +853,7 @@ class Config(object):
         self.mail = MailConfig()
         self.stats = StatsConfig()
         self.search_cache = SearchCacheConfig()
+        self.lookup = LookupConfig()
 
     @classmethod
     def load(cls, path: str | None = None, tests: bool = False) -> "Config":
@@ -835,6 +885,7 @@ class Config(object):
         self.mail.read(parser, "mail")
         self.stats.read(parser, "stats")
         self.search_cache.read(parser, "search_cache")
+        self.lookup.read(parser, "lookup")
 
     def read_env(self, tests: bool = False) -> None:
         if tests:
@@ -857,5 +908,6 @@ class Config(object):
         self.mail.read_env(prefix)
         self.stats.read_env(prefix)
         self.search_cache.read_env(prefix)
+        self.lookup.read_env(prefix)
         # After the environment, so it can override a bad value in the file.
         self.mail.validate()

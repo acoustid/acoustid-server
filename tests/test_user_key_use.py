@@ -207,7 +207,7 @@ def test_lookups_are_counted_per_user(ctx: ScriptContext) -> None:
         values = lookup_values() if user is None else lookup_values(user=user)
         # Before the date lookups need a user key, or the anonymous one fails.
         with mock.patch.object(
-            const, "LOOKUP_USER_REQUIRED_FROM", datetime.date(2099, 1, 1)
+            ctx.config.lookup, "user_required_from", datetime.date(2099, 1, 1)
         ):
             params.parse(values, ctx.db)
         handler._count_lookup(params, hit, ctx.redis)

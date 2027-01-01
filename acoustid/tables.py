@@ -216,7 +216,7 @@ application = Table(
     ),
     Column("active", Boolean, default=True, server_default=sql.true()),
     # Whether lookups with this application's key must also carry a user key,
-    # which they must from const.LOOKUP_USER_REQUIRED_FROM. Named positively
+    # which they must from config.lookup.user_required_from. Named positively
     # and defaulting to true so the policy applies to anything new without
     # anyone remembering to set it; the exceptions are what get recorded.
     Column(
