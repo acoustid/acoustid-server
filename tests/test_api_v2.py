@@ -962,7 +962,7 @@ def test_lookup_accepts_no_user_key_before_the_cutover(ctx):
     # type: (ScriptContext) -> None
     """The window exists so clients can add a key before it is required."""
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2099, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2099, 1, 1)):
         params.parse(lookup_values(), ctx.db)
     assert params.account_id is None
 
@@ -972,7 +972,7 @@ def test_lookup_requires_a_user_key_from_the_cutover(ctx):
     # type: (ScriptContext) -> None
     """The whole point of the date: the same request stops being accepted."""
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2000, 1, 1)):
         with pytest.raises(errors.MissingParameterError) as caught:
             params.parse(lookup_values(), ctx.db)
     assert caught.value.parameter == "user"
@@ -1011,7 +1011,7 @@ def test_lookup_rejects_an_invalid_user_key_before_the_cutover(ctx):
     mistyped key find out while there is still time to fix it.
     """
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2099, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2099, 1, 1)):
         assert_raises(
             errors.InvalidUserAPIKeyError,
             params.parse,
@@ -1024,7 +1024,7 @@ def test_lookup_rejects_an_invalid_user_key_before_the_cutover(ctx):
 def test_lookup_accepts_a_valid_user_key_and_resolves_the_account(ctx):
     # type: (ScriptContext) -> None
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2099, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2099, 1, 1)):
         params.parse(lookup_values(user="user1key"), ctx.db)
     assert params.account_id == 1
 
@@ -1036,12 +1036,12 @@ def test_lookup_treats_an_empty_user_key_as_absent(ctx):
     has nothing to put in it ends up sending it, so it has to mean the same as
     omitting it rather than being an invalid key."""
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2099, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2099, 1, 1)):
         params.parse(lookup_values(user=""), ctx.db)
     assert params.account_id is None
 
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2000, 1, 1)):
         with pytest.raises(errors.MissingParameterError) as caught:
             params.parse(lookup_values(user=""), ctx.db)
     assert caught.value.parameter == "user"
@@ -1121,7 +1121,7 @@ def test_submissions_still_require_a_user_key_whatever_the_date(ctx):
         }
     )
     params = SubmitHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2099, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2099, 1, 1)):
         with pytest.raises(errors.MissingParameterError) as caught:
             params.parse(values, ctx.db)
     assert caught.value.parameter == "user"
@@ -1145,7 +1145,7 @@ def test_lookup_skips_the_user_key_for_an_exempt_application(ctx):
     application_policy_cache.clear()
 
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2000, 1, 1)):
         params.parse(lookup_values(), ctx.db)
     assert params.account_id is None
 
@@ -1163,7 +1163,7 @@ def test_an_exempt_application_still_cannot_send_a_bad_user_key(ctx):
     application_policy_cache.clear()
 
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2000, 1, 1)):
         assert_raises(
             errors.InvalidUserAPIKeyError,
             params.parse,
@@ -1178,7 +1178,7 @@ def test_applications_require_a_user_key_unless_told_otherwise(ctx):
     """The default is the policy, so a new application needs no configuring."""
     application_policy_cache.clear()
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2000, 1, 1)):
         with pytest.raises(errors.MissingParameterError) as caught:
             params.parse(lookup_values(), ctx.db)
     assert caught.value.parameter == "user"
@@ -1462,7 +1462,7 @@ def test_credentials_may_be_sent_as_headers(ctx):
     # type: (ScriptContext) -> None
     """Keys in a URL end up in access logs and error reports; headers do not."""
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2000, 1, 1)):
         params.parse(
             _lookup_with_headers(
                 **{"Acoustid-App-Key": "app1key", "Acoustid-User-Key": "user1key"}
@@ -1478,7 +1478,7 @@ def test_query_parameters_still_work(ctx):
     # type: (ScriptContext) -> None
     """The headers are an addition, not a replacement."""
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2000, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2000, 1, 1)):
         params.parse(lookup_values(user="user1key"), ctx.db)
     assert params.application_id == 1
     assert params.account_id == 1
@@ -1499,7 +1499,7 @@ def test_a_credential_header_beats_the_query_parameter(ctx):
         headers=Headers({"Acoustid-App-Key": "app1key"}),
     )
     params = LookupHandlerParams(ctx.config)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2099, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2099, 1, 1)):
         params.parse(credential_values(Request(builder.get_environ())), ctx.db)
     assert params.application_id == 1
 
@@ -1540,7 +1540,7 @@ def test_the_handler_reads_the_credential_headers(ctx):
         headers=Headers({"Acoustid-App-Key": "app1key"}),
     )
     handler = LookupHandler(ctx)
-    with mock.patch.object(const, "LOOKUP_USER_REQUIRED_FROM", date(2099, 1, 1)):
+    with mock.patch.object(ctx.config.lookup, "user_required_from", date(2099, 1, 1)):
         response = handler.handle(Request(builder.get_environ()))
     # No client parameter anywhere in the request, so a 200 can only mean the
     # header was read.

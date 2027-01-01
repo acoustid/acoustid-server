@@ -297,7 +297,7 @@ class APIHandlerParams(object):
         # Always present, so a handler can ask who the caller is without
         # knowing whether the endpoint requires a user key. None means the
         # request carried none, which lookups still allow until
-        # const.LOOKUP_USER_REQUIRED_FROM.
+        # config.lookup.user_required_from.
         self.account_id = None  # type: int | None
         # The linked key the request used, if it used one.
         self.user_key_id: int | None = None
@@ -333,8 +333,8 @@ class APIHandlerParams(object):
         """Validate the `user` parameter and resolve it to an account.
 
         `required` is what differs between callers: submissions have always
-        needed a user key, while lookups are in the window before
-        const.LOOKUP_USER_REQUIRED_FROM and may still omit it. A key that is
+        needed a user key, while lookups made before
+        config.lookup.user_required_from may still omit it. A key that is
         present is validated either way -- a caller sending one that does not
         work has a bug now, whatever the date.
         """
@@ -604,10 +604,10 @@ class LookupHandlerParams(APIHandlerParams):
         # type: (MultiDict, DatabaseContext) -> None
         super(LookupHandlerParams, self).parse(values, db)
         self._parse_client(values, db)
-        # Required from const.LOOKUP_USER_REQUIRED_FROM onwards. Read from the
-        # clock rather than from config so the cutover needs no deploy, and
-        # compared as a date in the server's timezone -- an hour either side of
-        # midnight does not matter for a change announced months ahead.
+        # Required from config.lookup.user_required_from onwards, so the date
+        # can be moved with a restart rather than a release. Compared as a
+        # date in the server's timezone -- an hour either side of midnight
+        # does not matter for a change announced months ahead.
         # Required once the cutover has passed, unless this application is
         # exempt. An exempt key's lookups are accounted to the application, so
         # there is nobody for a user key to identify.
@@ -616,7 +616,7 @@ class LookupHandlerParams(APIHandlerParams):
             db,
             required=(
                 self.application_requires_user_key
-                and datetime.date.today() >= const.LOOKUP_USER_REQUIRED_FROM
+                and datetime.date.today() >= self.config.lookup.user_required_from
             ),
             # Submissions keep code 2 for a missing key, as they always had.
             missing_error=errors.UserKeyRequiredError,
